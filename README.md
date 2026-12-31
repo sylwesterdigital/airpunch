@@ -1,6 +1,6 @@
 # AirPunch
 
-Native macOS motion instrument by Sylwester Digital. **v0.2.4 — Motion Lab**.
+Native macOS motion instrument by Sylwester Digital. **v0.2.5 — Motion Playground**.
 
 AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. It uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native UI, AVFoundation for source and session video, and AVAudioEngine for polyphonic sound.
 
@@ -13,15 +13,21 @@ AirPunch turns a webcam or local video into a playable surface. A finger is a vi
 
 Ten original procedural voices: kick, click, bell, zap, wood, snare, Reese bass, FM bass, acid stab and metallic hit.
 
-## Motion Lab (v0.2.4)
+## Motion Playground (v0.2.5)
 
-Use **Play mode** to choose Pads (existing instrument), Air String (continuous synth) or Hybrid (both). In Air String or Hybrid, bring two index fingertips from distinct tracked hands together. A luminous line forms; move the fingertips apart to lower its pitch from 440 Hz toward 55 Hz. Beyond Reach the line breaks and the oscillator fades out; touch again to reconnect. Lost hand tracking also releases the oscillator. Choose Sine, FM glass, or Dark bass. The master Output control affects all sounds.
+- **Pads**: existing drum/pad instrument. **Air String**: touch two index fingertips to produce a luminous oscillator string. **Hybrid**: play pads and string together.
+- **Soap Bubble**: a translucent iridescent bubble travels across the video viewport and reflects from its four boundaries. Both index fingers are moving circular colliders; impacts transfer directional velocity using relative-velocity reflection and swept contact. Wall/finger bounces have quiet procedural bell/wood tones. Mouse demo simulates a fingertip. Select a source or Mouse demo to start the bubble moving.
+- **Air Frame**: touch the two index fingertips together and the two thumb tips together simultaneously. Four corners form a freely deformable quadrilateral. Pull them apart, tilt and reshape it. The top, right, bottom and left edges independently control sine, FM glass, dark bass and triangle oscillators. Past the maximum projected span it pops, releases all four voices, and can be recreated by retouching both pairs. Mouse demo anchors one edge and moves the opposite edge with the pointer.
 
-Reach is measured in fractions of the short image edge, not absolute centimeters. Click **Calibrate 15 cm**, then hold index fingertips about 15 cm apart, at the intended playing depth, until the three-second countdown ends. This calibrates the screen-space break threshold for that camera framing. Recalibrate after moving toward/away from the camera or changing framing. The Reach slider is also directly adjustable, and shows the threshold as a percentage. Mouse demo uses a fixed center fingertip and the moving mouse as a second finger, so no camera is required to test the string.
+### Contact and reach
 
-Enable **Skeleton + face** to overlay visible 2D body joints, full hand joint chains, eye outlines, lips, eyebrows and nose. The most prominent detected face shows coarse eye open/closed and mouth open/closed estimates based on landmark geometry. These are experimental thresholds; not every visible face/landmark is detected. No tongue or gaze classifier is included. Body/face results run on an optional separately throttled Vision queue; hand pads can run without it.
+Vision's tip landmark is an estimate of a joint, not the true skin surface. Sticks now use the distal joint (DIP, or IP for thumbs) with a proximal-joint fallback if the former is unavailable. Motion contact zones extend a small bounded distance along the last detected bone and add a visible collision radius. **Touch** adjusts contact tolerance (default 8% of the short video edge; lower it if there are false contacts, raise it if touches are missed). The string uses swept relative contact for between-frame crossing and briefly retains a link through up to 180 ms of missing landmarks. Body/pad tracking remains independent.
 
-Air String and Hybrid are live-only for now: Studio still records and replays the existing pad-event sessions. Switch to Pads before recording. Future session schema work will store continuous parameter tracks and gesture link events. All inference and audio generation occur locally. Absolute depth and real stick-tip recognition are not part of this version.
+String default Reach is 62.5% of the short image edge (2.5 times the old 25% setting); the slider can extend to 200%. Air Frame's separate default is 84%. **Calibrate 15 cm**: hold the index fingertips about 15 cm apart at the intended playing depth for the three-second countdown. The app scales that projection to an approximate 37.5 cm string break distance or 50 cm maximum Air Frame span (largest pairwise corner distance, including diagonals). This is not depth sensing: recalibrate when camera framing or distance changes. The separate modes retain their own Reach values while the app is open.
+
+Enable **Skeleton + face** to overlay visible 2D body joints, full hand joint chains, eye outlines, lips, eyebrows and nose. Facial open/closed estimates remain experimental. Body/face results run on an optional separately throttled Vision queue.
+
+Non-Pads modes are live-only for now: Studio still records/replays pad events and raw video. The oscillator/physics controls use AVAudioEngine; all audio is original procedural sound. The video remains Metal-rendered with native AppKit overlays. The new physical and gesture modes are 2D, not actual contact/depth sensors.
 
 ## Session Studio
 
@@ -42,6 +48,7 @@ Raw video and synthesized event playback share a monotonic session timeline, but
 
 - v0.2.0: recording, session files, Studio event timeline, transport, initial metronome and quantization, additional synth voices.
 - v0.2.4: native Dock icon, skeleton/face diagnostic overlay, Air String and Hybrid live performance modes.
+- v0.2.5: adaptive fingertip hit zones, extended string, Soap Bubble and Air Frame.
 - v0.3.0: imported backing audio, tempo calibration, loop and count-in, deeper timeline editing and sample-accurate scheduling.
 - v0.4.0: gesture mapping, continuous automation recording, expanded procedural synthesis and modulation parameters.
 - Model Lab: capture and annotate examples, import trained Core ML object detectors, track percussion-stick endpoints, add custom gestures such as tongue-out; optional depth-aware input.

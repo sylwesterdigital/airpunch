@@ -1,3 +1,12 @@
+# AirPunch 0.2.5 — Motion Playground
+
+- Addresses the missed fingertip contact shown in the user's v0.2.4 screenshot: distal-bone contact extension, visibly padded colliders and adjustable Touch sensitivity; swept index contact and short dropout grace.
+- Default string Reach grows from 25% to 62.5% of the short image edge (2.5×). Longer range (up to 200%) and projected 15 cm calibration scaled to 37.5 cm.
+- Soap Bubble: native iridescent animated bubble, four viewport wall reflections and moving index-finger collisions using swept contact and relative-velocity impulse. Bounded speed and procedural bounce sounds.
+- Air Frame: touch both index tips and both thumb tips, create a four-corner instrument, stretch each side independently to play four oscillator voices. Pop when the largest projected corner span exceeds Reach; calibrate for approximate 50 cm. Recreate by retouching both pairs.
+- Adds triangle oscillator and four separate native varispeed voice paths. Mouse demos for both new modes. No depth guarantee; webcam pose detection is approximate.
+- Pads/Studio session schema, Metal video, skeleton/face overlay, Dock icon, watcher and Sparkle distribution retained. Non-Pads modes remain live-only. Native smoke checks exercise contact geometry, swept intersections, short dropout, frame latch/pop, wall reflection and directional finger impacts.
+
 # AirPunch 0.2.4 — Motion Lab
 
 - Original high-resolution macOS Dock and Finder icon with a neon two-finger waveform.

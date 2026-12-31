@@ -1,6 +1,44 @@
 import AVFoundation
 import Foundation
 
+/// One continuously tunable native oscillator. Each frame edge gets its own
+/// player/rate pair, sharing only the immutable PCM waveform buffers.
+private final class SustainedOscillator {
+    let player=AVAudioPlayerNode()
+    let rate=AVAudioUnitVarispeed()
+    private var active:StringTone?
+    private var target:StringTone = .sine
+    private var hz:Double?
+    private var gain:Float=0
+    func attach(to engine:AVAudioEngine,format:AVAudioFormat){
+        engine.attach(player);engine.attach(rate)
+        engine.connect(player,to:rate,format:format)
+        engine.connect(rate,to:engine.mainMixerNode,format:format)
+        player.volume=0
+    }
+    func set(_ value:Double?,tone:StringTone){
+        if let value=value,value.isFinite{hz=max(55,min(440,value))}else{hz=nil}
+        target=tone
+    }
+    func tick(buffers:[StringTone:AVAudioPCMBuffer],level:Float){
+        let wanted=hz != nil && (active==nil || active==target)
+        if wanted,let hz=hz{
+            if active==nil {
+                guard let buffer=buffers[target] else{return}
+                player.volume=0;rate.rate=Float(hz/110)
+                player.scheduleBuffer(buffer,at:nil,options:.loops,completionHandler:nil)
+                player.play();active=target
+            }
+            let desired=Float(hz/110)
+            rate.rate += (desired-rate.rate)*0.55
+            gain=min(level,gain+level*0.5)
+        }else{gain=max(0,gain-level*0.5)}
+        player.volume=gain
+        if gain==0 && !wanted && active != nil{player.stop();active=nil}
+    }
+    func stop(){hz=nil;player.stop();player.volume=0;active=nil;gain=0}
+}
+
 /// Each voice is an original procedural one-shot. No recordings or music assets.
 /// Buffers are precomputed; triggering only schedules on a pool of player nodes.
 final class Synth {
@@ -9,13 +47,10 @@ final class Synth {
     private var buffers: [Voice: AVAudioPCMBuffer] = [:]
     private var players: [AVAudioPlayerNode] = []
     private var next = 0
-    private let stringPlayer=AVAudioPlayerNode()
-    private let stringRate=AVAudioUnitVarispeed()
+    private let stringVoice=SustainedOscillator()
+    private let frameVoices=(0..<4).map{_ in SustainedOscillator()}
     private var stringBuffers:[StringTone:AVAudioPCMBuffer]=[:]
-    private var activeTone:StringTone?
-    private var targetTone:StringTone = .sine
-    private var targetHz:Double?
-    private var stringGain:Float=0
+    static let frameTones:[StringTone]=[.sine,.fm,.bass,.triangle]
     var volume: Float = 0.65 { didSet { engine.mainMixerNode.outputVolume = volume } }
     init() {
         for voice in Voice.allCases { buffers[voice] = Self.make(voice,format: format) }
@@ -25,38 +60,23 @@ final class Synth {
             players.append(player)
         }
         for tone in StringTone.allCases {stringBuffers[tone]=Self.makeString(tone,format:format)}
-        engine.attach(stringPlayer);engine.attach(stringRate)
-        engine.connect(stringPlayer,to:stringRate,format:format)
-        engine.connect(stringRate,to:engine.mainMixerNode,format:format)
-        stringPlayer.volume=0
+        stringVoice.attach(to:engine,format:format)
+        for voice in frameVoices{voice.attach(to:engine,format:format)}
         engine.mainMixerNode.outputVolume = volume
     }
-    func setString(_ hz:Double?,tone:StringTone) {
-        if let hz=hz,hz.isFinite {targetHz=max(55,min(440,hz))} else{targetHz=nil}
-        targetTone=tone
-    }
-    // Update from the existing 30-Hz main-thread ticker. AVAudioUnitVarispeed
-    // performs continuous pitch resampling; render callbacks need no locks.
-    func tickString() {
-        guard engine.isRunning else{return}
-        let wanted=targetHz != nil && (activeTone==nil || activeTone==targetTone)
-        if wanted,let hz=targetHz {
-            if activeTone==nil {
-                guard let buffer=stringBuffers[targetTone] else{return}
-                stringPlayer.volume=0;stringRate.rate=Float(hz/110.0)
-                stringPlayer.scheduleBuffer(buffer,at:nil,options:.loops,completionHandler:nil)
-                stringPlayer.play();activeTone=targetTone
-            }
-            let desired=Float(hz/110.0)
-            stringRate.rate += (desired-stringRate.rate)*0.55
-            stringGain=min(0.24,stringGain+0.12)
-        } else {
-            stringGain=max(0,stringGain-0.12)
+    func setString(_ hz:Double?,tone:StringTone){stringVoice.set(hz,tone:tone)}
+    func setFrame(_ frequencies:[Double]?){
+        for i in 0..<4 {
+            let hz:Double?=frequencies.flatMap{$0.count==4 ? $0[i]:nil}
+            frameVoices[i].set(hz,tone:Self.frameTones[i])
         }
-        stringPlayer.volume=stringGain
-        if stringGain==0 && !wanted && activeTone != nil {stringPlayer.stop();activeTone=nil}
     }
-    func stopString() {targetHz=nil;stringPlayer.stop();stringPlayer.volume=0;activeTone=nil;stringGain=0}
+    func tickString(){
+        guard engine.isRunning else{return}
+        stringVoice.tick(buffers:stringBuffers,level:0.24)
+        for voice in frameVoices{voice.tick(buffers:stringBuffers,level:0.12)}
+    }
+    func stopString(){stringVoice.stop();for voice in frameVoices{voice.stop()}}
     static func makeString(_ tone:StringTone,format:AVAudioFormat)->AVAudioPCMBuffer {
         let frames=AVAudioFrameCount(format.sampleRate)
         let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames)!
@@ -69,6 +89,7 @@ final class Synth {
             case .sine:wave=sin(p)
             case .fm:wave=sin(p+1.7*sin(p*3))
             case .bass:wave=tanh(1.6*(sin(p)+0.38*sin(2*p)+0.20*sin(3*p)+0.10*sin(5*p)))
+            case .triangle:wave=2/Double.pi*asin(sin(p))
             }
             out[i]=Float(wave*0.7)
         }

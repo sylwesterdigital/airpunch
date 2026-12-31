@@ -48,4 +48,27 @@ class MotionProjectTests(unittest.TestCase):
         self.assertIn("VNDetectFaceLandmarksRequest()",(source/"PoseDetector.swift").read_text())
         self.assertIn("VNDetectHumanBodyPoseRequest()",(source/"PoseDetector.swift").read_text())
 
+    def test_extended_modes_wired_to_runtime_and_native_smoke_checks(self):
+        source=APP/"AirPunch/Sources"
+        motion=(source/"Motion.swift").read_text()
+        video=(source/"VideoSource.swift").read_text()
+        main=(source/"main.swift").read_text()
+        stage=(source/"Stage.swift").read_text()
+        synth=(source/"Synth.swift").read_text()
+        native=(source/"NativeSmokeTest.swift").read_text()
+        for token in ("case pads, string, hybrid, bubble, frame","var reach:Double=0.625","class FrameGesture","class BubblePhysics","func timeOfImpact","FingerContact.swept"):
+            self.assertIn(token,motion)
+        self.assertIn(".indexTip,.indexDIP,.indexPIP",video)
+        self.assertIn(".thumbTip,.thumbIP,.thumbMP",video)
+        self.assertIn("contactSlider.action=#selector(contactChanged)",main)
+        self.assertIn("bubble.step(dt:dt",main)
+        self.assertIn("synth.setFrame(link?.frequencies)",main)
+        self.assertIn("frame.frequencies[i]",stage)
+        self.assertIn("FingerContact.disk(stick",stage)
+        self.assertIn("frameVoices=(0..<4).map",synth)
+        self.assertIn("try physicsChecks()",native)
+        self.assertIn("Moving index adds directional impulse",native)
+        self.assertIn("Overextended frame pops",native)
+        self.assertIn("Screenshot-sized gap",native)
+
 if __name__=="__main__":unittest.main()

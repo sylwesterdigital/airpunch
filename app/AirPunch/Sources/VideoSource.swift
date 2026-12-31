@@ -6,7 +6,7 @@ import QuartzCore
 
 private final class HandDetector {
     let request = VNDetectHumanHandPoseRequest()
-    private var wrists: [Int:Point] = [:]
+    private var wrists: [Int:(point:Point,time:Double)] = [:]
     private var nextID = 0
     init() { request.maximumHandCount = 2 }
     private func point(_ observation: VNHumanHandPoseObservation,_ joint: VNHumanHandPoseObservation.JointName) -> Point? {
@@ -19,11 +19,13 @@ private final class HandDetector {
         let hands = (request.results ?? []).compactMap { observation -> (VNHumanHandPoseObservation,Point)? in
             guard let wrist = point(observation,.wrist) else { return nil }; return (observation,wrist)
         }
+        let now=CACurrentMediaTime()
+        wrists=wrists.filter{now-$0.value.time<0.25}
         var assigned: [Int:Int] = [:], used = Set<Int>()
         // Nearest wrist association rather than trusting Vision result ordering.
         var pairs: [(Int,Int,Double)] = []
         for (i,hand) in hands.enumerated() {
-            for (id,wrist) in wrists { pairs.append((i,id,hand.1.distance(to:wrist,aspect:1))) }
+            for (id,wrist) in wrists { pairs.append((i,id,hand.1.distance(to:wrist.point,aspect:1))) }
         }
         for (i,id,d) in pairs.sorted(by: { $0.2 < $1.2 }) where d < 0.30 {
             if assigned[i] == nil && !used.contains(id) { assigned[i]=id; used.insert(id) }
@@ -32,14 +34,16 @@ private final class HandDetector {
             let id=nextID; nextID+=1
             assigned[i]=id;used.insert(id)
         }
-        var nextWrists: [Int:Point] = [:], result: [Stick] = []
+        var nextWrists=wrists
+        var result:[Stick]=[]
         var bones:[[Point]]=[]
-        let joints: [(Finger,VNHumanHandPoseObservation.JointName,VNHumanHandPoseObservation.JointName)] = [
-            (.index,.indexTip,.indexPIP),(.middle,.middleTip,.middlePIP),(.thumb,.thumbTip,.thumbMP),
-            (.ring,.ringTip,.ringPIP),(.little,.littleTip,.littlePIP)]
+        typealias J=VNHumanHandPoseObservation.JointName
+        let joints:[(Finger,J,J,J)]=[
+            (.index,.indexTip,.indexDIP,.indexPIP),(.middle,.middleTip,.middleDIP,.middlePIP),(.thumb,.thumbTip,.thumbIP,.thumbMP),
+            (.ring,.ringTip,.ringDIP,.ringPIP),(.little,.littleTip,.littleDIP,.littlePIP)]
         for (i,hand) in hands.enumerated() {
             guard let id = assigned[i] else { continue }
-            nextWrists[id] = hand.1
+            nextWrists[id] = (hand.1,now)
             if skeleton {
                 typealias J=VNHumanHandPoseObservation.JointName
                 let chains:[[J]]=[
@@ -55,8 +59,8 @@ private final class HandDetector {
                     }
                 }
             }
-            for (finger,tipJoint,baseJoint) in joints {
-                if let tip = point(hand.0,tipJoint), let base = point(hand.0,baseJoint) {
+            for (finger,tipJoint,baseJoint,fallback) in joints {
+                if let tip = point(hand.0,tipJoint), let base = point(hand.0,baseJoint) ?? point(hand.0,fallback) {
                     result.append(Stick(id: StickID(hand:id,finger:finger),tip:tip,base:base))
                 }
             }

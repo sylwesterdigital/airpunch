@@ -6,7 +6,7 @@ Requires macOS 13 or later, Xcode (recommended 16+), Python 3.10+, and a Metal d
 
 ```sh
 cd /path/to/extracted/source
-./watch-updates.sh --check-zip /path/to/AIRPUNCH_RELEASE_v0.2.4.zip
+./watch-updates.sh --check-zip /path/to/AIRPUNCH_RELEASE_v0.2.5.zip
 ./app/scripts/build-release.sh --development --output "$PWD/local-build"
 open "$PWD/local-build/AirPunch.app"
 ```
@@ -23,7 +23,7 @@ The build script runs offline Python archive/Git tests, builds for the host arch
 - Quit/reopen, confirm mapping persisted; disconnect/reconnect camera, refresh and select it again.
 - Check CPU/GPU usage and latency on your specific Mac. Tracking is best-effort; this version is not calibrated for musical performance or physical-depth collisions.
 
-## Session Studio acceptance checklist (v0.2.4)
+## Session Studio acceptance checklist (v0.2.5)
 
 - Start Mouse demo with no camera; open Studio, uncheck Record video, and record several strikes. Stop; verify per-pad timeline lanes and hit velocities. Replay with Play video off and no camera.
 - Record a short take with camera and Record video enabled. Stop and wait for the writer. Confirm the raw video preview runs alongside the recorded hits; saved video is silent and original orientation.
@@ -47,10 +47,10 @@ git remote -v
 
 Use a clean main branch with origin pointing to `git@github.com:sylwesterdigital/airpunch.git`. The initial watcher allows an existing bare README headed **# airpunch**; other unmanaged files will not be overwritten. Do not extract the entire ZIP into the clone: staging, ownership, and version validation belong to the watcher.
 
-Stop the running watcher first (Ctrl-C for a foreground watcher, uninstall the LaunchAgent first if using one). Install the exact watcher from the v0.2.4 ZIP once. Do not stage or commit the script manually; the watcher accepts the exact checksum matching the incoming release, and manages the release commit:
+Stop the running watcher first (Ctrl-C for a foreground watcher, uninstall the LaunchAgent first if using one). Install the exact watcher from the v0.2.5 ZIP once. Do not stage or commit the script manually; the watcher accepts the exact checksum matching the incoming release, and manages the release commit:
 
 ```sh
-ZIP="$HOME/Downloads/AIRPUNCH_RELEASE_v0.2.4.zip"
+ZIP="$HOME/Downloads/AIRPUNCH_RELEASE_v0.2.5.zip"
 mkdir -p updates
 unzip -p "$ZIP" watch-updates.sh > updates/watch-updates.new
 bash -n updates/watch-updates.new
@@ -67,8 +67,8 @@ gh auth status --hostname github.com
 # Only for first-ever setup; skip if AirPunchNotary is already configured:
 # ./watch-updates.sh --configure --profile AirPunchNotary
 mkdir -p updates
-cp "$ZIP" updates/.incoming-v0.2.4.zip
-mv updates/.incoming-v0.2.4.zip "updates/$(basename "$ZIP")"
+cp "$ZIP" updates/.incoming-v0.2.5.zip
+mv updates/.incoming-v0.2.5.zip "updates/$(basename "$ZIP")"
 ./watch-updates.sh --once --retry
 ```
 
@@ -80,15 +80,15 @@ Sequence: validate the ZIP manifest and hashes; confirm main and remote/tag stat
 
 The installable DMG is `dist/AirPunch-X.Y.Z-universal.dmg` with checksum, plus a GitHub Release. The signed update ZIP, signed appcast, update metadata and any delta are archived under `dist/vX.Y.Z/` and published to GitHub alongside the DMG.
 
-## Motion Lab acceptance checklist (v0.2.4)
+## Motion Playground acceptance checklist (v0.2.5)
 
-1. Install the signed DMG/update. Confirm the new AirPunch Dock and Finder icon.
-2. With no camera, select Air String and Mouse demo. Hover the center dot and move outward: the wave appears, pitch drops, and the string breaks beyond Reach. Move back to the center to recreate it. Exit the stage; sound should fade. Test all three tones and Output volume.
-3. Choose a camera with both hands visible. Disable Mouse demo. Touch two index fingertips, separate slowly, confirm pitch sweep and break. Reconnect. Cover one hand; the string must release. Moving only one index finger cannot form it. Use Calibrate 15 cm at fixed depth; then test measured separation approximately at that same depth. The camera is 2D and cannot guarantee centimeters.
-4. Choose Hybrid, verify pads and live oscillator work at the same time. Enable Edit pads; the oscillator should release; disable Edit pads to play.
-5. Toggle Skeleton + face. Confirm anatomical lines follow body and hands; mirror toggle keeps overlays aligned. Move face near enough to be detected, blink and open/close mouth; the heuristic labels should respond. Turn overlay off; only mapped fingertips/pads remain. Some faces, poses, and occluded limbs will not be recognized reliably. Tongue classification and stick tracking are later work.
-6. Switch to Pads and record/replay a session. Air String/Hybrid recording is deliberately blocked until continuous events are supported, to avoid silently saving incomplete performances.
-7. Stop source and verify Sparkle checks as before.
+1. Install the signed DMG/update. Confirm the AirPunch Dock and Finder icon.
+2. With no camera, select Air String and Mouse demo. Hover the center dot and move outward: a wave appears, pitch drops, and the string breaks beyond Reach. Move back to the center to recreate it. Exit the stage; sound should fade. Verify all four oscillator tones and master Output.
+3. Choose a camera. Disable Mouse demo. Bring two index fingertips together as in the user screenshot. The visible collision disks should overlap and the waveform should form. Tune Touch downward for false contacts or upward for missed contacts. Stretch ~2.5× farther than before. Cover a hand briefly, then longer; sustained loss must release the link. Test the 15 cm calibration, which now scales to ~37.5 cm projected string break distance.
+4. Select Soap Bubble. Observe motion over the video viewport, all four wall bounces, and procedural sounds. Strike the bubble from below, above, left and right with moving index tips; verify deflection follows the impact direction and speed. Mouse demo also works. Move the pointer away or disable video; virtual fingertip disappears, no phantom bounces.
+5. Select Air Frame. Bring the two index tips AND the two thumb tips together. Spread and reshape the four corners. Verify distinct colored edges and independent pitches. Stretch past Reach (calibrate at 15 cm for approximate 50 cm max projected span) to pop, release all voices, then touch both pairs again. Mouse demo starts at the center and moves the opposite edge.
+6. Verify Hybrid and skeleton/face overlay in every live mode. Source changes, mirroring and mode changes must release sustained voices and reset gesture state. Switch to Pads and record/replay a session. Non-Pads recording is deliberately blocked until continuous automation is supported.
+7. Stop source and Mouse demo; verify Sparkle update checks as before.
 
 ## Failed release cleanup
 

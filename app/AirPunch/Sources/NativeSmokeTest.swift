@@ -130,6 +130,7 @@ private func sessionChecks() throws {
 private func motionChecks(format:AVAudioFormat) throws {
     let gesture=StringGesture()
     gesture.reach=0.25
+    gesture.tolerance=0.025
     func tip(_ hand:Int,_ x:Double,_ finger:Finger = .index)->Stick {
         Stick(id:StickID(hand:hand,finger:finger),tip:Point(x:x,y:0.5),base:Point(x:x,y:0.55))
     }
@@ -152,6 +153,7 @@ private func motionChecks(format:AVAudioFormat) throws {
     try check(gesture.update(pair(0.51),aspect:1) != nil,"Reset allows a new touch")
     gesture.reach=0.20
     try check(gesture.link==nil,"Recalibration releases link")
+    try physicsChecks()
     for tone in StringTone.allCases {
         let b=Synth.makeString(tone,format:format)
         let samples=b.floatChannelData![0]
@@ -168,4 +170,65 @@ private func motionChecks(format:AVAudioFormat) throws {
     let mirrored=pose.mirrored()
     try check(abs(mirrored.body[0][0].x-0.8)<1e-9 && mirrored.leftEye==pose.leftEye,"Mirror geometry without renaming eyes")
     try check(pose.summary.contains("L CLOSED") && pose.summary.contains("R OPEN") && pose.summary.contains("MOUTH OPEN"),"Face-state summary")
+}
+
+private func physicsChecks() throws {
+    func finger(_ hand:Int,_ kind:Finger,_ x:Double,_ y:Double,_ direction:Double=1)->Stick {
+        Stick(id:StickID(hand:hand,finger:kind),tip:Point(x:x,y:y),base:Point(x:x-direction*0.04,y:y))
+    }
+    let left=finger(1,.index,0.46,0.5),right=finger(2,.index,0.54,0.5,-1)
+    let gesture=StringGesture()
+    try check(abs(gesture.reach-0.625)<1e-9,"Default reach is 2.5 times the old default")
+    try check(gesture.update([left,right],aspect:1,time:1) != nil,"Screenshot-sized gap must latch with padded contact")
+    try check(gesture.update([left],aspect:1,time:1.10) != nil,"Brief landmark loss keeps linked string")
+    try check(gesture.update([left],aspect:1,time:1.20)==nil,"Longer landmark loss releases string")
+    let toi=FingerContact.timeOfImpact(start:MotionVector(x:-0.5,y:0),delta:MotionVector(x:1,y:0),radius:0.1)
+    try check(abs((toi ?? -1)-0.4)<1e-8,"Swept circle first contact")
+    try check(FingerContact.timeOfImpact(start:MotionVector(x:-0.5,y:0.3),delta:MotionVector(x:1,y:0),radius:0.1)==nil,"Swept near miss")
+    gesture.reset()
+    let before=[finger(1,.index,0.25,0.5),finger(2,.index,0.75,0.5,-1)]
+    let after=[finger(1,.index,0.73,0.5),finger(2,.index,0.27,0.5,-1)]
+    try check(gesture.update(before,aspect:1,time:2)==nil,"Separated samples do not latch")
+    try check(gesture.update(after,aspect:1,time:2.04) != nil,"Fast crossed fingertips latch via sweep")
+
+    let frame=FrameGesture()
+    let closed=[finger(1,.index,0.48,0.40),finger(2,.index,0.52,0.40,-1),
+                finger(2,.thumb,0.52,0.60,-1),finger(1,.thumb,0.48,0.60)]
+    var farThumbs=closed
+    farThumbs[2]=finger(2,.thumb,0.82,0.60,-1)
+    try check(frame.update(farThumbs,aspect:1,time:3)==nil,"Both thumb and index pairs must touch")
+    try check(frame.update(closed,aspect:1,time:3.03)?.frequencies.count==4,"Four oscillators activate")
+    let open=[finger(1,.index,0.25,0.30),finger(2,.index,0.73,0.38,-1),
+              finger(2,.thumb,0.67,0.72,-1),finger(1,.thumb,0.35,0.65)]
+    guard let link=frame.update(open,aspect:1,time:3.10) else{throw CheckFailure(message:"Stretched frame must stay linked")}
+    try check(link.vertices.count==4 && link.frequencies.allSatisfy{(55...440).contains($0)},"Four bounded edge pitches")
+    try check(abs(link.frequencies[0]-link.frequencies[1])>1,"Different edge lengths control separate frequencies")
+    let over=[finger(1,.index,0.01,0.1),finger(2,.index,0.99,0.1,-1),
+              finger(2,.thumb,0.99,0.9,-1),finger(1,.thumb,0.01,0.9)]
+    try check(frame.update(over,aspect:1,time:3.2)==nil && frame.popped,"Overextended frame pops")
+    try check(frame.update(open,aspect:1,time:3.3)==nil,"Popped frame requires retouch")
+    try check(frame.update(closed,aspect:1,time:3.4) != nil,"Frame recreates after retouch")
+    try check(frame.update([],aspect:1,time:3.5) != nil,"Brief frame occlusion grace")
+    try check(frame.update([],aspect:1,time:3.7)==nil,"Sustained occlusion releases all four voices")
+
+    let bubble=BubblePhysics()
+    bubble.reset(aspect:1,position:Point(x:0.94,y:0.50),velocity:MotionVector(x:0.60,y:0))
+    let wall=bubble.step(dt:0.06,aspect:1,time:4)
+    try check(wall.contains{!$0.finger} && bubble.velocity.x<0 && bubble.position.x<=1-bubble.radius,"Bubble reflects at right wall")
+    bubble.reset(aspect:1,position:Point(x:0.50,y:0.06),velocity:MotionVector(x:0,y:-0.6))
+    try check(bubble.step(dt:0.05,aspect:1,time:4.1).contains{!$0.finger} && bubble.velocity.y>0,"Bubble reflects at top wall")
+    bubble.reset(aspect:1,position:Point(x:0.46,y:0.5),velocity:MotionVector(x:-0.5,y:0))
+    bubble.updateFingers([finger(1,.index,0.34,0.5)],aspect:1,time:5)
+    let stationary=bubble.step(dt:0.06,aspect:1,time:5.03)
+    try check(stationary.contains{$0.finger} && bubble.velocity.x>0,"Stationary finger reflects relative motion")
+    bubble.reset(aspect:1,position:Point(x:0.50,y:0.5),velocity:MotionVector(x:0.2,y:0))
+    bubble.updateFingers([finger(1,.index,0.28,0.5)],aspect:1,time:6)
+    bubble.updateFingers([finger(1,.index,0.49,0.5)],aspect:1,time:6.10)
+    let moving=bubble.step(dt:0.033,aspect:1,time:6.10)
+    try check(moving.contains{$0.finger} && bubble.velocity.x>0.5 && bubble.velocity.length<=2.50001,"Moving index adds directional impulse with speed limit")
+    for i in 1...200 {
+        _=bubble.step(dt:0.033,aspect:2,time:7+Double(i)*0.033)
+        try check(bubble.position.x>=bubble.radius && bubble.position.x<=2-bubble.radius &&
+            bubble.position.y>=bubble.radius && bubble.position.y<=1-bubble.radius,"Bubble remains within aspect-correct video bounds")
+    }
 }

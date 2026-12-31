@@ -15,6 +15,13 @@ final class Stage: NSView {
     var sticks: [Stick] = [] { didSet { needsDisplay=true } }
     var mode:PlayMode = .pads {didSet{needsDisplay=true}}
     var link:StringLink? {didSet{needsDisplay=true}}
+    var frameLink:FrameLink? {didSet{needsDisplay=true}}
+    var frameBurst:(FrameLink,Double)?
+    var contactTolerance=0.08 {didSet{needsDisplay=true}}
+    var bubbleCenter:Point? {didSet{needsDisplay=true}}
+    var bubbleVelocity=MotionVector.zero
+    var bubbleRadius=0.055
+    var bubbleFlash=0.0
     var pose:MotionPose? {didSet{needsDisplay=true}}
     var handBones:[[Point]]=[] {didSet{needsDisplay=true}}
     var aspect = 16.0/9.0 { didSet { needsDisplay=true } }
@@ -113,7 +120,7 @@ final class Stage: NSView {
             text(label,at:CGPoint(x:p.x,y:p.y+r+7),color:c,size:11,center:true)
         }
         let mappedFingers=Set(pads.compactMap{$0.finger}),any=pads.contains{$0.finger==nil}
-        for stick in sticks where (mode.usesPads && (any || mappedFingers.contains(stick.id.finger))) || (mode.usesString && stick.id.finger == .index) || demo {
+        for stick in sticks where (mode.usesPads && (any || mappedFingers.contains(stick.id.finger))) || (mode.usesContact && (stick.id.finger == .index || (mode == .frame && stick.id.finger == .thumb))) || demo {
             let a=viewPoint(stick.base),tip=viewPoint(stick.tip)
             let color=stick.id.hand%2==0 ? NSColor(srgbRed:0.33,green:0.92,blue:1,alpha:1) : NSColor(srgbRed:1,green:0.79,blue:0.43,alpha:1)
             let path=NSBezierPath();path.lineCapStyle = .round;path.move(to:a);path.line(to:tip)
@@ -121,35 +128,100 @@ final class Stage: NSView {
             color.setStroke();path.lineWidth=6;path.stroke()
             NSColor.white.setFill();NSBezierPath(ovalIn:CGRect(x:tip.x-4,y:tip.y-4,width:8,height:8)).fill()
         }
-        if mode.usesString {
-            let c=NSColor(srgbRed:0.78,green:1,blue:0.22,alpha:1)
-            let tips=StringGesture.indexes(sticks)
-            for tip in tips {
-                let p=viewPoint(tip.tip)
-                c.withAlphaComponent(0.9).setStroke()
-                let ring=NSBezierPath(ovalIn:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
-                ring.lineWidth=2;ring.stroke()
+        let lime=NSColor(srgbRed:0.78,green:1,blue:0.22,alpha:1)
+        let edgeColors:[NSColor]=[lime,padColors[0],padColors[3],padColors[2]]
+        let shortEdge=min(rect.width,rect.height)
+        if mode.usesContact {
+            // These are the actual hit disks, not decorative point markers.
+            let contacts=sticks.filter{$0.id.finger == .index || (mode == .frame && $0.id.finger == .thumb)}
+            for stick in contacts {
+                let disk=FingerContact.disk(stick,aspect:aspect,tolerance:contactTolerance)
+                let p=viewPoint(disk.center.point(aspect:aspect)),r=CGFloat(disk.radius)*shortEdge
+                let c=stick.id.finger == .thumb ? padColors[2]:lime
+                let ring=NSBezierPath(ovalIn:CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2))
+                c.withAlphaComponent(0.095).setFill();ring.fill()
+                c.withAlphaComponent(0.72).setStroke();ring.lineWidth=1.5;ring.stroke()
             }
+        }
+        func wave(_ a:CGPoint,_ b:CGPoint,frequency:Double,color:NSColor,caption:String="") {
+            let dx=b.x-a.x,dy=b.y-a.y,length=hypot(dx,dy)
+            guard length>1 else{return}
+            let nx = -dy/length,ny=dx/length
+            let path=NSBezierPath();path.move(to:a);path.lineCapStyle = .round
+            let amplitude=min(12.0,length*0.15)
+            let speed=CGFloat(8+frequency/30)
+            for i in 1...40 {
+                let u=CGFloat(i)/40
+                let oscillation=sin(u*CGFloat.pi*6+CGFloat(now)*speed)*sin(u*CGFloat.pi)*amplitude
+                path.line(to:CGPoint(x:a.x+dx*u+nx*oscillation,y:a.y+dy*u+ny*oscillation))
+            }
+            for (width,alpha) in [(CGFloat(13),CGFloat(0.13)),(CGFloat(6),CGFloat(0.33)),(CGFloat(2.7),CGFloat(1))] {
+                color.withAlphaComponent(alpha).setStroke();path.lineWidth=width;path.stroke()
+            }
+            if length>40 {
+                let labelPoint=CGPoint(x:(a.x+b.x)/2+nx*18,y:(a.y+b.y)/2+ny*18-6)
+                text(caption+String(format:"%.0f HZ",frequency),at:labelPoint,color:color,size:11,weight:.bold,center:true)
+            }
+        }
+        if mode.usesString {
             if let link=link {
-                let a=viewPoint(link.a),b=viewPoint(link.b)
-                let dx=b.x-a.x,dy=b.y-a.y,length=hypot(dx,dy)
-                let nx=length>1 ? -dy/length:0,ny=length>1 ? dx/length:1
-                let wave=NSBezierPath();wave.move(to:a);wave.lineCapStyle = .round
-                let amplitude=min(13.0,length*0.20)
-                for i in 1...40 {
-                    let u=CGFloat(i)/40
-                    let oscillation=sin(u*CGFloat.pi*6+CGFloat(now*12))*sin(u*CGFloat.pi)*amplitude
-                    wave.line(to:CGPoint(x:a.x+dx*u+nx*oscillation,y:a.y+dy*u+ny*oscillation))
-                }
-                for (width,alpha) in [(CGFloat(15),CGFloat(0.12)),(CGFloat(7),CGFloat(0.32)),(CGFloat(2.8),CGFloat(1))] {
-                    c.withAlphaComponent(alpha).setStroke();wave.lineWidth=width;wave.stroke()
-                }
-                let labelPoint=CGPoint(x:(a.x+b.x)/2,y:(a.y+b.y)/2-29)
-                text(String(format:"%.0f HZ",link.frequency),at:labelPoint,color:c,size:13,weight:.bold,center:true)
-            } else if demo && tips.isEmpty {
+                wave(viewPoint(link.a),viewPoint(link.b),frequency:link.frequency,color:lime)
+            } else if demo && sticks.isEmpty {
                 let p=viewPoint(Point(x:0.5,y:0.5))
-                c.setStroke();let marker=NSBezierPath(ovalIn:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
+                lime.setStroke();let marker=NSBezierPath(ovalIn:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
                 marker.lineWidth=2;marker.stroke()
+            }
+        }
+        if mode == .frame {
+            if let frame=frameLink,frame.vertices.count==4,frame.frequencies.count==4 {
+                let points=frame.vertices.map{viewPoint($0)}
+                let shape=NSBezierPath();shape.move(to:points[0])
+                for p in points.dropFirst(){shape.line(to:p)}
+                shape.close()
+                NSColor.white.withAlphaComponent(0.05).setFill();shape.fill()
+                let captions=["SIN ","FM ","BASS ","TRI "]
+                for i in 0..<4 {
+                    wave(points[i],points[(i+1)%4],frequency:frame.frequencies[i],color:edgeColors[i],caption:captions[i])
+                }
+            }
+            if let (burst,stamp)=frameBurst,burst.vertices.count==4,now-stamp<0.45 {
+                let t=max(0,min(1,(now-stamp)/0.45))
+                let points=burst.vertices.map{viewPoint($0)}
+                let center=CGPoint(x:points.reduce(CGFloat(0)){$0+$1.x}/4,y:points.reduce(CGFloat(0)){$0+$1.y}/4)
+                for i in 0..<4 {
+                    let a=points[i],b=points[(i+1)%4]
+                    let shift=CGPoint(x:((a.x+b.x)/2-center.x)*CGFloat(t),y:((a.y+b.y)/2-center.y)*CGFloat(t))
+                    let path=NSBezierPath();path.move(to:CGPoint(x:a.x+shift.x,y:a.y+shift.y))
+                    path.line(to:CGPoint(x:b.x+shift.x,y:b.y+shift.y))
+                    edgeColors[i].withAlphaComponent(1-t).setStroke();path.lineWidth=3;path.stroke()
+                }
+            }
+        }
+        if mode == .bubble,let center=bubbleCenter {
+            let p=viewPoint(center),r=CGFloat(bubbleRadius)*shortEdge
+            let oval=NSBezierPath(ovalIn:CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2))
+            let blue=NSColor(srgbRed:0.24,green:0.88,blue:1,alpha:1)
+            let pink=NSColor(srgbRed:1,green:0.45,blue:0.88,alpha:1)
+            NSColor.white.withAlphaComponent(0.07).setFill();oval.fill()
+            if let gradient=NSGradient(colors:[NSColor.white.withAlphaComponent(0.04),blue.withAlphaComponent(0.08),pink.withAlphaComponent(0.48)]) {
+                gradient.draw(in:oval,relativeCenterPosition:NSPoint(x:-0.25,y:-0.25))
+            }
+            blue.withAlphaComponent(0.95).setStroke();oval.lineWidth=2.5;oval.stroke()
+            let inner=NSBezierPath(ovalIn:CGRect(x:p.x-r*0.90,y:p.y-r*0.90,width:r*1.8,height:r*1.8))
+            pink.withAlphaComponent(0.5).setStroke();inner.lineWidth=1.4;inner.stroke()
+            NSColor.white.withAlphaComponent(0.9).setFill()
+            NSBezierPath(ovalIn:CGRect(x:p.x-r*0.55,y:p.y-r*0.62,width:r*0.39,height:r*0.16)).fill()
+            NSColor.white.withAlphaComponent(0.35).setFill()
+            NSBezierPath(ovalIn:CGRect(x:p.x+r*0.4,y:p.y+r*0.43,width:r*0.15,height:r*0.08)).fill()
+            let v=bubbleVelocity.unit(or:.zero)
+            let tail=NSBezierPath();tail.move(to:CGPoint(x:p.x-CGFloat(v.x)*r*1.2,y:p.y-CGFloat(v.y)*r*1.2))
+            tail.line(to:CGPoint(x:p.x-CGFloat(v.x)*r*2.1,y:p.y-CGFloat(v.y)*r*2.1))
+            blue.withAlphaComponent(0.38).setStroke();tail.lineWidth=2;tail.lineCapStyle = .round;tail.stroke()
+            let flash=max(0,1-(now-bubbleFlash)/0.25)
+            if flash>0 {
+                let rr=r*(1+CGFloat(1-flash)*0.65)
+                blue.withAlphaComponent(flash*0.85).setStroke()
+                let glow=NSBezierPath(ovalIn:CGRect(x:p.x-rr,y:p.y-rr,width:rr*2,height:rr*2));glow.lineWidth=3;glow.stroke()
             }
         }
         NSGraphicsContext.restoreGraphicsState()
