@@ -55,18 +55,18 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     let visionQueue = DispatchQueue(label:"airpunch.vision",qos:.userInitiated)
     let gate = DispatchSemaphore(value:1)
     let detector = HandDetector()
-    let frame: (CVPixelBuffer)->Void
+    let frame: (CVPixelBuffer,Double)->Void
     let hands: ([Stick],Double)->Void
-    init(frame:@escaping(CVPixelBuffer)->Void,hands:@escaping([Stick],Double)->Void) {
+    init(frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],Double)->Void) {
         self.frame=frame; self.hands=hands
     }
     func captureOutput(_ output: AVCaptureOutput,didOutput sampleBuffer: CMSampleBuffer,from connection: AVCaptureConnection) {
         if let buffer=CMSampleBufferGetImageBuffer(sampleBuffer) { accept(buffer) }
     }
     func accept(_ buffer: CVPixelBuffer) {
-        frame(buffer)
-        guard gate.wait(timeout:.now()) == .success else { return }
         let time = CACurrentMediaTime()
+        frame(buffer,time)
+        guard gate.wait(timeout:.now()) == .success else { return }
         visionQueue.async { [self] in
             defer { gate.signal() }
             hands(detector.detect(buffer),time)
@@ -77,7 +77,7 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
 /// Main-thread source coordinator. Generation tokens suppress callbacks from
 /// previously selected sources; the session itself starts/stops off the UI thread.
 final class VideoSource {
-    var onFrame: ((CVPixelBuffer)->Void)?
+    var onFrame: ((CVPixelBuffer,Double)->Void)?
     var onHands: (([Stick],Double)->Void)?
     var onStatus: ((String)->Void)?
     private let cameraQueue = DispatchQueue(label:"airpunch.camera",qos:.userInitiated)
@@ -100,9 +100,9 @@ final class VideoSource {
         if let s=session { cameraQueue.async { s.stopRunning() } }; session=nil; sink=nil
     }
     private func makeSink(_ token: UUID) -> FrameSink {
-        FrameSink(frame: { [weak self] buffer in
+        FrameSink(frame: { [weak self] buffer,time in
             DispatchQueue.main.async { [weak self] in
-                guard let self=self,self.generation==token else { return }; self.onFrame?(buffer)
+                guard let self=self,self.generation==token else { return }; self.onFrame?(buffer,time)
             }
         },hands: { [weak self] sticks,time in
             DispatchQueue.main.async { [weak self] in

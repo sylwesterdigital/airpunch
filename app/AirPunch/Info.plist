@@ -17,6 +17,21 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>Track hands in the selected video camera to trigger AirPunch sound pads.</string>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict><key>UTTypeIdentifier</key><string>com.sylwesterdigital.airpunch.session</string>
+      <key>UTTypeDescription</key><string>AirPunch Performance Session</string>
+      <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>airpunch</string></array></dict>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array><dict><key>CFBundleTypeName</key><string>AirPunch Performance Session</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.sylwesterdigital.airpunch.session</string></array>
+    <key>LSTypeIsPackage</key><true/>
+  </dict></array>
   <key>NSHumanReadableCopyright</key><string>© 2026 Sylwester Digital</string>
 </dict>
 </plist>

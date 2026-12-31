@@ -51,5 +51,74 @@ func runSelfTest() throws {
     try check(renderer.aspect==2,"Renderer aspect")
     let rect=videoRect(in:CGRect(x:0,y:0,width:100,height:100),aspect:2)
     try check(rect==CGRect(x:0,y:25,width:100,height:50),"Letterboxing")
-    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline and geometry passed")
+    try sessionChecks()
+    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, and video encoding checks passed")
+}
+
+
+private func sessionChecks() throws {
+    let pad=Pad.defaults[0]
+    var d=SessionData(source:"Mock camera",mirrored:true,aspect:16.0/9.0,pads:[pad])
+    d.duration=1.2
+    let first=PerformanceEvent(time:0.071,pad:pad.id,voice:.kick,velocity:0.72,finger:StickID(hand:0,finger:.index))
+    let second=PerformanceEvent(time:0.249,pad:pad.id,voice:.kick,velocity:0.45,finger:nil)
+    d.events=[first,second]
+    d.hands=[HandFrame(time:0.1,sticks:[Stick(id:StickID(hand:0,finger:.index),tip:Point(x:0.2,y:0.3),base:Point(x:0.2,y:0.4))])]
+    d.timing.quantized=true;d.timing.bpm=120;d.timing.division=16;d.timing.strength=1
+    d.playbackVoices[pad.id] = .reese
+    let schedule=d.playback
+    try check(schedule.count==2 && abs(schedule[0].time-0.125)<1e-9 && abs(schedule[1].time-0.25)<1e-9,"Quantized playback grid")
+    try check(d.events[0].time==0.071 && d.events[0].voice == .kick && schedule[0].voice == .reese,"Original events must stay intact")
+    // Two events snapped to the same grid location retain their captured order.
+    var simultaneous=d
+    simultaneous.events=[first,PerformanceEvent(time:0.090,pad:pad.id,voice:.kick,velocity:0.68,finger:nil)]
+    let tied=simultaneous.playback
+    try check(tied.count==2 && tied[0].time==tied[1].time && tied[0].event.id==first.id &&
+        tied[1].event.id==simultaneous.events[1].id,"Quantized simultaneous hit ordering")
+    var cursor=EventCursor()
+    try check(cursor.due(through:0.12,in:schedule).isEmpty,"No early events")
+    try check(cursor.due(through:0.125,in:schedule).count==1,"One first event")
+    try check(cursor.due(through:0.13,in:schedule).isEmpty,"No duplicate events")
+    try check(cursor.due(through:0.9,in:schedule).count==1,"Late tick emits missed event exactly once")
+    cursor.seek(0.2,in:schedule)
+    try check(cursor.due(through:0.9,in:schedule).first?.event.id==second.id,"Seek resumes at correct event")
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent("AirPunch-self-test-"+UUID().uuidString,isDirectory:true)
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+    defer{try? FileManager.default.removeItem(at:root)}
+    let eventPackage=root.appendingPathComponent("Drums.airpunch",isDirectory:true)
+    try SessionPackage.save(d,video:nil,to:eventPackage)
+    let (loaded,video)=try SessionPackage.load(eventPackage)
+    try check(loaded.events==d.events && loaded.playbackVoices==d.playbackVoices && loaded.timing==d.timing && video==nil,"Event session round-trip")
+    do {try SessionPackage.save(d,video:nil,to:eventPackage);throw CheckFailure(message:"Existing package overwritten")}
+    catch SessionError.exists {}
+    var invalid=d;invalid.events[0].velocity=1.3
+    do {_=try invalid.validated();throw CheckFailure(message:"Invalid velocity accepted")}
+    catch SessionError.invalid(_) {}
+
+    // Synthetic writable BGRA frames exercise the same MOV writer as the source.
+    let recorder=SessionVideoRecorder(url:root.appendingPathComponent("camera.mov"))
+    let attrs=[kCVPixelBufferIOSurfacePropertiesKey as String:[String:Any](),
+               kCVPixelBufferMetalCompatibilityKey as String:true] as [String:Any]
+    for i in 0..<8 {
+        var pixel:CVPixelBuffer?
+        try check(CVPixelBufferCreate(kCFAllocatorDefault,320,240,kCVPixelFormatType_32BGRA,attrs as CFDictionary,&pixel)==kCVReturnSuccess,"Recording buffer")
+        guard let pixel=pixel else{throw CheckFailure(message:"No pixel buffer")}
+        CVPixelBufferLockBaseAddress(pixel,[])
+        if let base=CVPixelBufferGetBaseAddress(pixel) {memset(base,Int32(16+i*16),CVPixelBufferGetDataSize(pixel))}
+        CVPixelBufferUnlockBaseAddress(pixel,[])
+        recorder.accept(pixel,at:0.2+Double(i)/30)
+        Thread.sleep(forTimeInterval:0.035)
+    }
+    let finished=DispatchSemaphore(value:0)
+    var result:Result<SessionVideo,Error>?
+    recorder.finish{value in result=value;finished.signal()}
+    try check(finished.wait(timeout:.now()+20) == .success,"Video writer timeout")
+    guard let result=result else{throw CheckFailure(message:"No video writer result")}
+    let info=try result.get()
+    try check(info.frames>0 && info.start>=0.2 && info.duration>0,"Video writer metadata")
+    d.video=info
+    let fullPackage=root.appendingPathComponent("Performance.airpunch",isDirectory:true)
+    try SessionPackage.save(d,video:recorder.url,to:fullPackage)
+    let (full,fullVideo)=try SessionPackage.load(fullPackage)
+    try check(full.video==info && fullVideo != nil,"Video package round-trip")
 }

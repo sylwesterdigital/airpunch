@@ -6,8 +6,17 @@ enum Finger: String, CaseIterable, Codable {
     var title: String { rawValue.capitalized }
 }
 enum Voice: String, CaseIterable, Codable {
-    case kick, click, bell, zap, wood, snare
-    var title: String { rawValue.capitalized }
+    case kick, click, bell, zap, wood, snare, reese, fmBass, acid, metallic
+    // Voice names are stable serialized identifiers.
+    var title: String {
+        switch self {
+        case .reese:return "Reese bass"
+        case .fmBass:return "FM bass"
+        case .acid:return "Acid stab"
+        case .metallic:return "Metallic hit"
+        default:return rawValue.capitalized
+        }
+    }
 }
 struct Point: Codable, Equatable {
     var x: Double; var y: Double
@@ -32,13 +41,13 @@ struct Pad: Codable, Identifiable, Equatable {
          Pad(name: "ZAP", center: Point(x: 0.77,y: 0.68), voice: .zap,color: 3)]
     }
 }
-struct StickID: Hashable { var hand: Int; var finger: Finger }
-struct Stick {
+struct StickID: Hashable, Codable { var hand: Int; var finger: Finger }
+struct Stick: Codable {
     var id: StickID
     var tip: Point
     var base: Point
 }
-struct Hit { var pad: UUID; var velocity: Double; var time: Double }
+struct Hit { var pad: UUID; var velocity: Double; var time: Double; var finger: StickID? = nil }
 
 /// All coordinates match the displayed image, with y increasing downwards.
 /// Distances and pad radii are expressed in image-short-edge units.
@@ -85,7 +94,7 @@ final class HitEngine {
                 let startedOutside = prev.p.distance(to: pad.center,aspect: aspect) > pad.radius
                 if startedOutside && Self.intersects(prev.p,stick.tip,center: pad.center,radius: pad.radius,aspect: aspect) {
                     if speed >= minimumSpeed && time-(lastHit[key] ?? -.infinity) >= cooldown {
-                        hits.append(Hit(pad: pad.id,velocity: max(0.18,min(1,speed/3.0)),time: time))
+                        hits.append(Hit(pad: pad.id,velocity: max(0.18,min(1,speed/3.0)),time: time,finger: stick.id))
                         lastHit[key] = time
                     }
                     disarmed.insert(key)

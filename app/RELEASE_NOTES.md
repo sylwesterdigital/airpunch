@@ -1,13 +1,26 @@
-# AirPunch 0.1.0
+# AirPunch 0.2.1 — Studio compile hotfix
 
-Initial native macOS proof of concept.
+- Addresses the actual Xcode 16/macOS 15.2 SDK build failure reported for v0.2.0: explicitly typed playback event construction and deterministic sorting; no chained tuple inference.
+- Uses native NSBezierPath fills for Studio timeline rectangles rather than the unavailable NSRectFill function.
+- Extends the native test to check predictable ordering for hits snapped to the same beat.
+- No session schema or feature changes. Version 0.2.1/build 3 supersedes the unpublished failed 0.2.0 package. The already-published 0.1.0 release is untouched.
 
-- Live camera selection and looping local movie input.
-- Metal video plane and configurable mirror, native circular hit-zone editor.
-- Vision hand landmark tracking for up to two hands and individual finger mappings.
-- Original procedural kick, click, bell, zap, wood and snare voices via AVAudioEngine.
-- Motion-based velocity, swept collisions, exit hysteresis and cooldown.
-- Live hit flashes, counters, per-pad velocity meters, mouse demo and saved mapping.
-- Offline release tests, native self-test, universal macOS signing/notarization and GitHub release watcher.
+Below are the Studio features introduced in the unpublished 0.2.0 source, included in this hotfix.
 
-Known limits: 2D overlap only; no MIDI, screen/window/NDI capture, recording, or Sparkle.
+# AirPunch 0.2.0 — Session Studio
+
+The POC evolves into a recordable motion instrument.
+
+- Detached Studio window with record, play, pause, stop, zoom and seek.
+- Monotonic session timestamps, independent pad hit events (raw voice, velocity, finger) and sampled hand landmarks.
+- Optional raw-source H.264 MOV capture, bounded writer queue and dropped-frame count.
+- Portable .airpunch package with validated JSON and optional camera.mov. Save a separate drums-only package without the video or landmarks. Existing packages are never overwritten.
+- Per-pad timeline lanes and original/quantized event markers; select hits to inspect raw data.
+- independent playback sound overrides, metronome, BPM, 1/4–1/32 quantization grid and strength, preserving recorded timing/voices.
+- Reese bass, FM bass, acid stab and metallic procedural one-shots.
+- Existing release watcher, Developer ID identity and notarization credentials unchanged.
+- New native session, event cursor and synthetic video encoding checks; offline project/UTI and archive validation.
+
+Known limitations: source preview is raw, silent and unmirrored (not an overlay capture). Session playback synthesizes events live with best-effort video sync; it is not sample accurate. Recordings capped at 30 minutes/120,000 hits. No imported backing-audio track, MIDI, detached reactive shaders or muxed audiovisual export yet. Native Xcode compile, tests, capture and signing run on the release Mac.
+
+Previous v0.1.0: camera and movie input, Metal video, Vision fingertip tracking, circular mapper, mouse demo, six procedural percussion voices, native smoke test and notarized GitHub release workflow.

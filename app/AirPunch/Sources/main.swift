@@ -28,6 +28,10 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     let source=VideoSource()
     let synth=Synth()
     let hitEngine=HitEngine()
+    let studio=SessionStudio()
+    let sessionBadge=label("STUDIO",color:muted,weight:.semibold,mono:true)
+    var captureControls:[NSControl]=[]
+    var pendingSession:URL?
     var renderer: VideoRenderer!
     var pads=Pad.defaults
     var selected: UUID?
@@ -75,33 +79,60 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         window.title="AirPunch — Motion Instrument";window.minSize=NSSize(width:1020,height:780)
         window.backgroundColor=background;window.center()
         buildUI()
-        source.onFrame={ [weak self] buffer in
+        source.onFrame={ [weak self] buffer,time in
             guard let self=self else{return}; self.renderer.setImage(buffer)
             if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset() }
             self.stage.aspect=self.renderer.aspect; self.stage.hasVideo=true
+            self.studio.recordFrame(buffer,time:time)
         }
         source.onHands={ [weak self] sticks,time in self?.receive(sticks,time:time) }
         source.onStatus={ [weak self] s in self?.setStatus(s) }
         stage.onSelect={ [weak self] id in self?.select(id) }
         stage.onMove={ [weak self] id,p in
-            guard let self=self,let i=self.pads.firstIndex(where:{$0.id==id}) else{return}
+            guard let self=self,!self.studio.locked,let i=self.pads.firstIndex(where:{$0.id==id}) else{return}
             self.pads[i].center=p;self.updateStage();self.save()
         }
         stage.onMouse={ [weak self] p in self?.mouse(p) }
+        studio.onCapture={ [weak self] in
+            guard let self=self else {return SessionData(source:"No source",mirrored:false,aspect:16.0/9.0,pads:Pad.defaults)}
+            self.editButton.state = .off;self.toggleEdit();self.hitEngine.reset()
+            return SessionData(source:self.statusLabel.stringValue,mirrored:self.mirror,aspect:self.stage.aspect,pads:self.pads)
+        }
+        studio.onReplay={ [weak self] voice,velocity in self?.synth.trigger(voice,velocity:velocity) }
+        studio.onStopAudio={ [weak self] in self?.synth.stopAll() }
+        studio.onMetronome={ [weak self] accent in self?.synth.trigger(accent ? .wood : .click,velocity:0.55) }
+        studio.onState={ [weak self] text,locked,playing in
+            guard let self=self else{return}
+            self.sessionBadge.stringValue=locked ? "● REC" : (playing ? "▶ REPLAY" : "STUDIO")
+            self.sessionBadge.textColor=locked ? .systemRed : (playing ? accent:muted)
+            self.sessionBadge.toolTip=text
+            for control in self.captureControls {control.isEnabled = !locked}
+            self.removeButton.isEnabled = !locked && self.pads.count>1
+            self.hitEngine.reset()
+        }
         do { try synth.start() } catch { audioStatus=" · Audio unavailable";setStatus("NO SOURCE") }
         refreshDevices();refreshMapping();updateStage();refreshTelemetry()
         timer=Timer(timeInterval:1.0/30,repeats:true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer!,forMode:.common)
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+        if let url=pendingSession {pendingSession=nil;_ = studio.openFromFinder(url)}
+    }
+    func application(_ sender:NSApplication,openFiles filenames:[String]) {
+        guard let path=filenames.first else{sender.reply(toOpenOrPrint:.failure);return}
+        let url=URL(fileURLWithPath:path)
+        if window==nil {pendingSession=url;sender.reply(toOpenOrPrint:.success)}
+        else {sender.reply(toOpenOrPrint:studio.openFromFinder(url) ? .success:.cancel)}
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
-    func applicationWillTerminate(_ notification:Notification) { source.stop();timer?.invalidate();synth.engine.stop();save() }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {studio.allowQuit() ? .terminateNow:.terminateCancel}
+    func applicationWillTerminate(_ notification:Notification) { studio.shutdown();source.stop();timer?.invalidate();synth.engine.stop();save() }
+    @objc func showStudio(){studio.show()}
     func button(_ title:String,_ action:Selector)->NSButton { NSButton(title:title,target:self,action:action) }
     func buildUI() {
         let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
         let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.1.0"
-        let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel],spacing:14)
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.1"
+        let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Session…",#selector(showStudio))],spacing:14)
         let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
         sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
         sourcePopup.setContentHuggingPriority(.defaultLow,for:.horizontal)
@@ -137,10 +168,12 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         sizeSlider.target=self;sizeSlider.action=#selector(mappingChanged);sizeSlider.isContinuous=true
         volumeSlider.target=self;volumeSlider.action=#selector(volumeChanged)
         previewButton=button("Audition",#selector(audition));removeButton=button("− Remove",#selector(removePad))
+        let addButton=button("+ Add",#selector(addPad))
+        captureControls=[sourcePopup,cameraRefresh,mirrorButton,demoButton,editButton,selectPopup,voicePopup,fingerPopup,sizeSlider,addButton,removeButton]
         let controls=[stack(.horizontal,[label("Pad",color:muted),spacer(),selectPopup]),stack(.horizontal,[label("Sound",color:muted),spacer(),voicePopup]),
                       stack(.horizontal,[label("Finger",color:muted),spacer(),fingerPopup]),
                       stack(.horizontal,[label("Radius",color:muted),sizeSlider]),
-                      stack(.horizontal,[button("+ Add",#selector(addPad)),removeButton,spacer(),previewButton]),
+                      stack(.horizontal,[addButton,removeButton,spacer(),previewButton]),
                       stack(.horizontal,[label("Output",color:muted),volumeSlider])]
         hitTimeline.heightAnchor.constraint(equalToConstant:48).isActive=true
         let sideStack=stack(.vertical,[sideTitle,stats,hitTimeline,separator(),label("PADS  /  HIT COUNT",color:muted,weight:.semibold,mono:true),scroll,
@@ -171,11 +204,12 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         for (i,device) in currentDevices.enumerated() { sourcePopup.addItem(withTitle:"\(i+1) · "+device.localizedName+"  [Camera]") }
         sourcePopup.addItem(withTitle:"Open video file…");sourcePopup.selectItem(at:0)
     }
-    @objc func refreshDevicesAction() { clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
+    @objc func refreshDevicesAction() { guard !studio.locked else{return};clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
     func clearSource() {
         renderer.setImage(nil);stage.hasVideo=false;stage.aspect=renderer.aspect;rawSticks=[];stage.sticks=[];lastTracking=0;hitEngine.reset()
     }
     @objc func sourceChanged() {
+        guard !studio.locked else{return}
         let index=sourcePopup.indexOfSelectedItem
         if index==sourcePopup.numberOfItems-1 {
             let panel=NSOpenPanel();panel.allowedContentTypes=[.movie,.video];panel.canChooseDirectories=false
@@ -190,12 +224,14 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         renderer.mirrored=value;renderer.view.needsDisplay=true
         hitEngine.reset();stage.sticks=[];rawSticks=[]
     }
-    @objc func toggleMirror() { setMirror(mirrorButton.state == .on) }
+    @objc func toggleMirror() { guard !studio.locked else{return};setMirror(mirrorButton.state == .on) }
     @objc func toggleEdit() {
+        guard !studio.locked else{return}
         edit=editButton.state == .on;stage.editing=edit;hitEngine.reset();mousePrevious=nil
         hint.stringValue=edit ? "Drag circles on the video to position them. Disable Edit pads to play." : "Move a fingertip across a ring to trigger its sound."
     }
     @objc func toggleDemo() {
+        guard !studio.locked else{return}
         demo=demoButton.state == .on;stage.demo=demo;stage.sticks=[];mousePrevious=nil;hitEngine.reset()
     }
     func receive(_ sticks:[Stick],time:Double) {
@@ -206,23 +242,29 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             return Stick(id:s.id,tip:Point(x:1-s.tip.x,y:s.tip.y),base:Point(x:1-s.base.x,y:s.base.y))
         }
         stage.sticks=display
-        if !edit { strike(hitEngine.update(sticks:display,pads:pads,time:time,aspect:stage.aspect)) }
+        studio.recordHands(display,time:time)
+        if !edit && !studio.isPlaying { strike(hitEngine.update(sticks:display,pads:pads,time:time,aspect:stage.aspect)) }
     }
     func mouse(_ point:Point?) {
         guard demo,!edit else{return}
-        guard let p=point else{stage.sticks=[];hitEngine.reset();mousePrevious=nil;return}
+        guard let p=point else{stage.sticks=[];hitEngine.reset();mousePrevious=nil;studio.recordHands([],time:CACurrentMediaTime());return}
         let old=mousePrevious ?? Point(x:p.x,y:p.y+0.06);mousePrevious=p
         let stick=Stick(id:StickID(hand:99,finger:.index),tip:p,base:old)
         stage.sticks=[stick]
+        studio.recordHands([stick],time:CACurrentMediaTime())
+        guard !studio.isPlaying else{return}
         // Mouse demo tests every pad regardless of its assigned finger.
         let all=pads.map{ pad -> Pad in var p=pad;p.finger=nil;return p }
         strike(hitEngine.update(sticks:[stick],pads:all,time:CACurrentMediaTime(),aspect:stage.aspect))
     }
     func strike(_ hits:[Hit]) {
+        guard !studio.isPlaying else{return}
         for h in hits {
             guard let p=pads.first(where:{$0.id==h.pad}) else{continue}
             counts[p.id,default:0]+=1;hitCount+=1;levels[p.id]=h.velocity
-            stage.flashes[p.id]=CACurrentMediaTime();synth.trigger(p.voice,velocity:h.velocity)
+            let now=CACurrentMediaTime()
+            stage.flashes[p.id]=now;synth.trigger(p.voice,velocity:h.velocity)
+            studio.recordHit(h,pad:p,now:now)
             history.append(Hit(pad:h.pad,velocity:h.velocity,time:CACurrentMediaTime()));if history.count>96 {history.removeFirst()}
             historyLabel.stringValue="LAST  "+p.name+"  ·  "+String(Int(h.velocity*127))
         }
@@ -231,6 +273,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     func tick() {
         if !demo && lastTracking>0 && CACurrentMediaTime()-lastTracking>0.35 {
             stage.sticks=[];rawSticks=[];lastTracking=0;hitEngine.reset()
+            studio.recordHands([],time:CACurrentMediaTime())
         }
         let elapsed=max(0,Int(CACurrentMediaTime()-started))
         timeLabel.stringValue=String(format:"%02d:%02d",elapsed/60,elapsed%60)
@@ -250,10 +293,11 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             fingerPopup.selectItem(at:p.finger.flatMap{Finger.allCases.firstIndex(of:$0)}.map{$0+1} ?? 0)
             sizeSlider.doubleValue=p.radius
         }
-        removeButton.isEnabled=pads.count>1
+        removeButton.isEnabled = !studio.locked && pads.count>1
         refreshTelemetry()
     }
     @objc func mappingChanged() {
+        guard !studio.locked else{return}
         guard let i=pads.firstIndex(where:{$0.id==selected}) else{return}
         let voiceIndex=voicePopup.indexOfSelectedItem,fingerIndex=fingerPopup.indexOfSelectedItem
         if Voice.allCases.indices.contains(voiceIndex){pads[i].voice=Voice.allCases[voiceIndex]}
@@ -264,13 +308,13 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         hitEngine.reset();updateStage();save();refreshTelemetry()
     }
     @objc func addPad() {
-        guard pads.count<12 else{return}
+        guard !studio.locked,pads.count<12 else{return}
         let number=(1...99).first{n in !pads.contains{$0.name=="PAD \(n)"}} ?? 99
         let p=Pad(name:"PAD \(number)",center:Point(x:0.5,y:0.72),radius:0.075,voice:Voice.allCases[pads.count%Voice.allCases.count],color:pads.count)
         pads.append(p);selected=p.id;editButton.state = .on;toggleEdit();refreshMapping();updateStage();save()
     }
     @objc func removePad() {
-        guard pads.count>1,let id=selected else{return};pads.removeAll{$0.id==id};selected=pads.first?.id
+        guard !studio.locked,pads.count>1,let id=selected else{return};pads.removeAll{$0.id==id};selected=pads.first?.id
         counts[id]=nil;levels[id]=nil;stage.flashes[id]=nil;hitEngine.reset();refreshMapping();updateStage();save()
     }
     @objc func audition() {
@@ -302,6 +346,7 @@ let delegate=AirPunch()
 app.delegate=delegate;app.setActivationPolicy(.regular)
 let menu=NSMenu()
 let appItem=NSMenuItem();menu.addItem(appItem)
-let submenu=NSMenu();submenu.addItem(withTitle:"Quit AirPunch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+let submenu=NSMenu();let studioItem=NSMenuItem(title:"Session Studio",action:#selector(AirPunch.showStudio),keyEquivalent:"");studioItem.target=delegate;submenu.addItem(studioItem)
+submenu.addItem(withTitle:"Quit AirPunch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
 appItem.submenu=submenu;app.mainMenu=menu
 app.run()

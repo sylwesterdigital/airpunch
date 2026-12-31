@@ -19,6 +19,7 @@ final class Synth {
         }
         engine.mainMixerNode.outputVolume = volume
     }
+    func stopAll() { for player in players { player.stop() } }
     func start() throws { if !engine.isRunning { try engine.start() } }
     func trigger(_ voice: Voice,velocity: Double) {
         guard engine.isRunning, let buffer = buffers[voice] else { return }
@@ -28,13 +29,19 @@ final class Synth {
     }
     static func make(_ voice: Voice,format: AVAudioFormat) -> AVAudioPCMBuffer {
         let rate = format.sampleRate
-        let duration: Double = voice == .bell ? 0.48 : 0.24
+        let duration: Double
+        switch voice {
+        case .bell,.acid: duration=0.48
+        case .reese,.fmBass: duration=0.62
+        case .metallic: duration=0.36
+        default: duration=0.24
+        }
         let frames = AVAudioFrameCount(rate*duration)
         let buffer = AVAudioPCMBuffer(pcmFormat: format,frameCapacity: frames)!
         buffer.frameLength = frames
         let out = buffer.floatChannelData![0]
         var random: UInt64 = 0xA1B2C3D4
-        var phase = 0.0, previousNoise = 0.0
+        var phase = 0.0, previousNoise = 0.0, lowpass = 0.0
         for i in 0..<Int(frames) {
             let t = Double(i)/rate
             random = random &* 6364136223846793005 &+ 1
@@ -53,6 +60,30 @@ final class Synth {
                 value = (sin(phase)+0.25*sin(phase*2))*exp(-t*20)/1.25
             case .wood: value = (sin(2*Double.pi*440*t)+0.4*sin(2*Double.pi*790*t))*exp(-t*42)/1.4
             case .snare: value = (0.8*highNoise+0.35*sin(2*Double.pi*185*t))*exp(-t*23)
+            case .reese:
+                let a=55.0, b=55.8
+                var rich=0.0
+                for h in 1...8 {
+                    let harmonic=Double(h)
+                    rich += (sin(2*Double.pi*a*harmonic*t)+sin(2*Double.pi*b*harmonic*t))/harmonic
+                }
+                let cutoff=0.045+0.27*exp(-t*12)
+                lowpass += cutoff*(rich/4-lowpass)
+                value=tanh(2.1*lowpass)*exp(-t*3.8)
+            case .fmBass:
+                let carrier=2*Double.pi*64*t
+                let mod=sin(carrier*2.018)*(1.2+4*exp(-t*12))
+                value=tanh(1.45*sin(carrier+mod))*exp(-t*5)
+            case .acid:
+                phase += 2*Double.pi*(110+85*exp(-t*28))/rate
+                let saw=2*(phase/(2*Double.pi)-floor(phase/(2*Double.pi)+0.5))
+                let cutoff=0.025+0.6*exp(-t*17)
+                lowpass += cutoff*(saw-lowpass)
+                value=tanh((lowpass+0.35*(saw-lowpass)*exp(-t*9))*2.8)*exp(-t*7)
+            case .metallic:
+                let a=sin(2*Double.pi*371*t+3*sin(2*Double.pi*653*t))
+                let b=sin(2*Double.pi*1399*t+2*sin(2*Double.pi*1907*t))
+                value=(a*0.55+b*0.30+0.15*highNoise)*exp(-t*14)
             }
             let envelope = min(1,t/0.002)*min(1,(duration-t)/0.015)
             out[i] = Float(max(-1,min(1,value*envelope*0.72)))

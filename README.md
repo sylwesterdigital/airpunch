@@ -1,23 +1,43 @@
 # AirPunch
 
-Native macOS motion instrument by Sylwester Digital. **v0.1.0 / POC**.
+Native macOS motion instrument by Sylwester Digital. **v0.2.1 — Session Studio hotfix**.
 
-AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. No samples, web server, Python runtime, or external ML model are needed by the installed application.
+AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. It uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native UI, AVFoundation for source and session video, and AVAudioEngine for polyphonic sound.
 
-## Play
+## Live instrument
 
-1. Choose a built-in, USB, or other macOS-exposed video capture camera in **Input**. Grant Camera permission when prompted. Alternatively select an upright local movie; it loops silently.
-2. Turn on **Edit pads** and drag the circles to positions in the video. Select a pad with the pointer or the Pad menu; change its Sound, Finger, and Radius. Add or remove up to twelve pads. Changes are saved locally.
-3. Disable **Edit pads**, hold a hand in view and move an assigned fingertip across a ring. Both hands are tracked; the mapping applies to that finger on either hand. The default mapping is index.
-4. Hit indicators, velocity-style meters, a hit count and elapsed time show the performance. **Mirror** changes the displayed coordinate system and resets active collisions. **Audition** plays a selected pad. **Mouse demo** lets you test hits with a mouse without camera access.
-5. Only the collision synthesizer produces audio. Use Output to adjust its volume.
+1. Choose a built-in, USB, or other macOS-exposed camera from **Input**, or open an upright local movie.
+2. Turn on **Edit pads** to drag and resize circles. Assign an individual finger and sound to each of up to twelve pads.
+3. Disable Edit pads and strike a circle with an assigned fingertip. The mapped finger applies to either hand.
+4. Turn on **Mouse demo** to test with a pointer rather than a camera. Use **Audition** to test a voice. Output adjusts the synthesizer level.
 
-The app uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native pad editing and UI, AVFoundation for video and AVAudioEngine for polyphonic playback.
+Ten original procedural voices: kick, click, bell, zap, wood, snare, Reese bass, FM bass, acid stab and metallic hit.
 
-This is a 2D image-plane POC, not depth tracking. Clear lighting and unobstructed fingers are helpful. Camera tracking latency and reliability should be tested on the target Mac. Video input currently expects an upright, supported movie; rotated metadata, network streams, capture-card-specific SDKs, MIDI, recording, and in-app updates are future work. No camera recording is performed.
+## Session Studio (new)
 
-## Developer
+Open **Session…** in the main window. In Studio:
 
-See [developer workflow](app/README.md). Open `app/AirPunch.xcodeproj` in Xcode to run locally. The macOS 13+ build is intended to support Apple Silicon and Intel Metal-capable Macs.
+- Choose whether to **Record video**, then press **Record**. Play the pads in the main window. Hit timestamps, velocities, pad and sound IDs, finger IDs, and sampled fingertip positions are stored independently from video. Mapping and source changes are locked while recording.
+- **Stop** finalizes the optional silent H.264 MOV. The source video is raw (unmirrored; no overlay or mic) and is shown in Studio during replay. Camera access is not needed to replay a saved session.
+- **Play**, **Pause**, **Stop**, or click the timeline/position slider to seek. Use Zoom to view a narrower time span. Clicking close to a hit displays its original timing, sound and velocity. Disable **Play video** to replay instrument events alone.
+- Choose a pad and a **Playback sound** override to audition a new instrument without changing the original captured event voice.
+- Set BPM, metronome, quantization grid and strength. Quantized playback never changes raw hit data. The visual timeline displays raw and adjusted positions. The metronome clicks on the transport during recording or playback; it is not recorded as a hit.
+- **Save session** writes a portable `.airpunch` package with `session.json` and the optional `camera.mov`. **Save drums only** writes a separate event-only package. **Open…** restores a package and its playback settings. Use a different filename when saving a revision; an existing package is never overwritten.
 
-The repository is `git@github.com:sylwesterdigital/airpunch.git`. Drop trusted source release ZIPs named `AIRPUNCH_RELEASE_vX.Y.Z.zip` into its `updates/` folder. The watcher validates a version bump, runs the staged tests and builds/signs/notarizes a universal DMG before publishing the source commit, tag and release. Nothing is auto-published from the app itself. No Sparkle or in-app update feed in v0.1.0.
+The native UI uses a temporary working directory for the unsaved take. Save before discarding it or quitting. A single recording is limited to 30 minutes/120,000 hits. The original recording is kept in the package; playback overrides and quantization are metadata.
+
+Raw video and synthesized event playback share a monotonic session timeline, but the initial transport uses timed event dispatch and best-effort video sync. It is not yet a sample-accurate DAW. Vision, 2D collisions and capture performance depend on the Mac and lighting. Live camera input remains local.
+
+## Roadmap
+
+- v0.2.0: recording, session files, Studio event timeline, transport, initial metronome and quantization, additional synth voices.
+- v0.3.0: imported backing audio, tempo calibration, loop and count-in, deeper timeline editing and sample-accurate scheduling.
+- v0.4.0: expanded procedural synthesis and modulation parameters.
+- v0.5.0: detachable reactive Metal shader output and performance mapping.
+- v0.6.0: MIDI and synchronized audiovisual export.
+
+## Developer / updates
+
+See [developer workflow](app/README.md). Open `app/AirPunch.xcodeproj` in Xcode. macOS 13+ on a Metal-capable Mac; universal builds target arm64 and x86_64.
+
+Drop trusted `AIRPUNCH_RELEASE_vX.Y.Z.zip` source ZIPs into the repository's `updates/` directory. The existing watcher validates a version bump, tests staged source, builds/signs/notarizes a universal DMG, and publishes source, tag and release. No Sparkle or in-app update feed.
