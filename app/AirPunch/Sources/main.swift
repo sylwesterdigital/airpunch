@@ -3,6 +3,9 @@ import Metal
 import AVFoundation
 import QuartzCore
 import UniformTypeIdentifiers
+#if AIRPUNCH_SPARKLE
+import Sparkle
+#endif
 
 let background = NSColor(srgbRed:0.045,green:0.065,blue:0.083,alpha:1)
 let ink=NSColor(srgbRed:0.89,green:0.94,blue:0.96,alpha:1)
@@ -64,6 +67,50 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     let mirrorButton=NSButton(checkboxWithTitle:"Mirror",target:nil,action:nil)
     var previewButton:NSButton!
     var removeButton:NSButton!
+#if AIRPUNCH_SPARKLE
+    private var updaterController: SPUStandardUpdaterController?
+    private var updateWaitTimer: Timer?
+    private var pendingUpdateInstall: (() -> Void)?
+    fileprivate var updateBusy: Bool {
+        // Do not interrupt a camera performance, capture, playback, session
+        // save/load/finalization, pending Finder open, or unsaved session.
+        studio.busy || studio.isPlaying || studio.dirty || source.isActive || demo || edit || pendingSession != nil
+    }
+    @objc private func resumePendingUpdate(_ timer: Timer) {
+        guard !updateBusy else{return}
+        timer.invalidate();updateWaitTimer=nil
+        let install=pendingUpdateInstall;pendingUpdateInstall=nil;install?()
+    }
+    @objc private func toggleAutomaticUpdateChecks(_ sender:NSMenuItem) {
+        guard let updater=updaterController?.updater else{return}
+        updater.automaticallyChecksForUpdates = !updater.automaticallyChecksForUpdates
+        sender.state=updater.automaticallyChecksForUpdates ? .on:.off
+    }
+#endif
+    private func installMenu() {
+        let menu=NSMenu()
+        let appItem=NSMenuItem()
+        menu.addItem(appItem)
+        let appMenu=NSMenu(title:"AirPunch")
+        appItem.submenu=appMenu
+        let about=NSMenuItem(title:"About AirPunch",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        about.target=NSApp;appMenu.addItem(about)
+#if AIRPUNCH_SPARKLE
+        if let controller=updaterController {
+            let check=NSMenuItem(title:"Check for Updates…",action:#selector(SPUStandardUpdaterController.checkForUpdates(_:)),keyEquivalent:"")
+            check.target=controller;appMenu.addItem(check)
+            let automatic=NSMenuItem(title:"Automatically Check for Updates",action:#selector(toggleAutomaticUpdateChecks(_:)),keyEquivalent:"")
+            automatic.target=self;automatic.state=controller.updater.automaticallyChecksForUpdates ? .on:.off
+            appMenu.addItem(automatic)
+        }
+#endif
+        appMenu.addItem(.separator())
+        let studioItem=NSMenuItem(title:"Session Studio",action:#selector(showStudio),keyEquivalent:"")
+        studioItem.target=self;appMenu.addItem(studioItem)
+        appMenu.addItem(.separator())
+        let quit=NSMenuItem(title:"Quit AirPunch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        quit.target=NSApp;appMenu.addItem(quit);NSApp.mainMenu=menu
+    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         NSApp.appearance=NSAppearance(named:.darkAqua)
         guard let device=MTLCreateSystemDefaultDevice(),let r=try? VideoRenderer(device:device) else {
@@ -114,8 +161,15 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         refreshDevices();refreshMapping();updateStage();refreshTelemetry()
         timer=Timer(timeInterval:1.0/30,repeats:true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer!,forMode:.common)
+#if AIRPUNCH_SPARKLE
+        updaterController=SPUStandardUpdaterController(startingUpdater:false,updaterDelegate:self,userDriverDelegate:nil)
+#endif
+        installMenu()
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
         if let url=pendingSession {pendingSession=nil;_ = studio.openFromFinder(url)}
+#if AIRPUNCH_SPARKLE
+        updaterController?.startUpdater()
+#endif
     }
     func application(_ sender:NSApplication,openFiles filenames:[String]) {
         guard let path=filenames.first else{sender.reply(toOpenOrPrint:.failure);return}
@@ -125,13 +179,18 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {studio.allowQuit() ? .terminateNow:.terminateCancel}
-    func applicationWillTerminate(_ notification:Notification) { studio.shutdown();source.stop();timer?.invalidate();synth.engine.stop();save() }
+    func applicationWillTerminate(_ notification:Notification) {
+#if AIRPUNCH_SPARKLE
+        updateWaitTimer?.invalidate()
+#endif
+        studio.shutdown();source.stop();timer?.invalidate();synth.engine.stop();save()
+    }
     @objc func showStudio(){studio.show()}
     func button(_ title:String,_ action:Selector)->NSButton { NSButton(title:title,target:self,action:action) }
     func buildUI() {
         let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
         let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.1"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.2"
         let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Session…",#selector(showStudio))],spacing:14)
         let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
         sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
@@ -337,6 +396,24 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     }
 }
 
+#if AIRPUNCH_SPARKLE
+extension AirPunch: SPUUpdaterDelegate {
+    func updater(_ updater:SPUUpdater,mayPerform updateCheck:SPUUpdateCheck) throws {
+        if updateBusy {
+            throw NSError(domain:"com.sylwesterdigital.airpunch.update",code:1,userInfo:[
+                NSLocalizedDescriptionKey:"Stop recording and playback, finish saving, save unsaved sessions, disable Edit pads and Mouse demo, and select No source before checking for updates."])
+        }
+    }
+    func updater(_ updater:SPUUpdater,shouldPostponeRelaunchForUpdate item:SUAppcastItem,untilInvokingBlock installHandler:@escaping () -> Void)->Bool {
+        guard updateBusy else{return false}
+        updateWaitTimer?.invalidate()
+        pendingUpdateInstall=installHandler
+        updateWaitTimer=Timer.scheduledTimer(timeInterval:0.5,target:self,selector:#selector(resumePendingUpdate(_:)),userInfo:nil,repeats:true)
+        return true
+    }
+}
+#endif
+
 if CommandLine.arguments.contains("--self-test") {
     do { try runSelfTest(); print("AirPunch native self-test passed");exit(0) }
     catch { fputs("AirPunch self-test failed: \(error)\n",stderr);exit(1) }
@@ -344,9 +421,4 @@ if CommandLine.arguments.contains("--self-test") {
 let app=NSApplication.shared
 let delegate=AirPunch()
 app.delegate=delegate;app.setActivationPolicy(.regular)
-let menu=NSMenu()
-let appItem=NSMenuItem();menu.addItem(appItem)
-let submenu=NSMenu();let studioItem=NSMenuItem(title:"Session Studio",action:#selector(AirPunch.showStudio),keyEquivalent:"");studioItem.target=delegate;submenu.addItem(studioItem)
-submenu.addItem(withTitle:"Quit AirPunch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-appItem.submenu=submenu;app.mainMenu=menu
 app.run()

@@ -6,7 +6,7 @@ Requires macOS 13 or later, Xcode (recommended 16+), Python 3.10+, and a Metal d
 
 ```sh
 cd /path/to/extracted/source
-./watch-updates.sh --check-zip /path/to/AIRPUNCH_RELEASE_v0.2.1.zip
+./watch-updates.sh --check-zip /path/to/AIRPUNCH_RELEASE_v0.2.3.zip
 ./app/scripts/build-release.sh --development --output "$PWD/local-build"
 open "$PWD/local-build/AirPunch.app"
 ```
@@ -18,12 +18,12 @@ The build script runs offline Python archive/Git tests, builds for the host arch
 - Select camera and confirm permission changes are handled.
 - Show the palms, then index tips of both hands; verify sticks follow landmarks including with Mirror on/off.
 - Drag and resize pads in Edit mode, then disable editing. Check one hit on entry, no repetition while holding, re-trigger after leaving, correct finger assignment and velocity response.
-- Test Mouse demo without a source, all six voices and overlapping hits.
+- Test Mouse demo without a source, all ten voices and overlapping hits.
 - Select a landscape H.264 video file, confirm it loops silently with tracking.
 - Quit/reopen, confirm mapping persisted; disconnect/reconnect camera, refresh and select it again.
 - Check CPU/GPU usage and latency on your specific Mac. Tracking is best-effort; this version is not calibrated for musical performance or physical-depth collisions.
 
-## Session Studio acceptance checklist (v0.2.1)
+## Session Studio acceptance checklist (v0.2.3)
 
 - Start Mouse demo with no camera; open Studio, uncheck Record video, and record several strikes. Stop; verify per-pad timeline lanes and hit velocities. Replay with Play video off and no camera.
 - Record a short take with camera and Record video enabled. Stop and wait for the writer. Confirm the raw video preview runs alongside the recorded hits; saved video is silent and original orientation.
@@ -47,32 +47,65 @@ git remote -v
 
 Use a clean main branch with origin pointing to `git@github.com:sylwesterdigital/airpunch.git`. The initial watcher allows an existing bare README headed **# airpunch**; other unmanaged files will not be overwritten. Do not extract the entire ZIP into the clone: staging, ownership, and version validation belong to the watcher.
 
-Copy the provided standalone watcher to the repository root (on first use, extract that exact member if only the release ZIP is available):
+Stop the running watcher first (Ctrl-C for a foreground watcher, uninstall the LaunchAgent first if using one). Install the exact watcher from the v0.2.3 ZIP once. Do not stage or commit the script manually; the watcher accepts the exact checksum matching the incoming release, and manages the release commit:
 
 ```sh
-ZIP="$HOME/Downloads/AIRPUNCH_RELEASE_v0.2.1.zip"
-unzip -p "$ZIP" watch-updates.sh > watch-updates.sh
-chmod +x watch-updates.sh
+ZIP="$HOME/Downloads/AIRPUNCH_RELEASE_v0.2.3.zip"
+mkdir -p updates
+unzip -p "$ZIP" watch-updates.sh > updates/watch-updates.new
+bash -n updates/watch-updates.new
+chmod +x updates/watch-updates.new
+mv updates/watch-updates.new watch-updates.sh
 ./watch-updates.sh --check-zip "$ZIP"
+./watch-updates.sh --version
 ```
 
-For distribution, have a valid Developer ID Application certificate/private key, Apple notarization credentials, and authenticated GitHub CLI with repository write permission.
+For distribution, have a valid Developer ID Application certificate/private key, Apple notarization credentials, and authenticated GitHub CLI with repository write permission. Sparkle's current feed needs publicly downloadable releases; run `gh repo view sylwesterdigital/airpunch --json visibility` to verify. A private repository is not changed automatically; an alternative authenticated or public artifact feed would need to be designed intentionally.
 
 ```sh
 gh auth status --hostname github.com
-./watch-updates.sh --configure --profile AirPunchNotary
+# Only for first-ever setup; skip if AirPunchNotary is already configured:
+# ./watch-updates.sh --configure --profile AirPunchNotary
 mkdir -p updates
-cp "$ZIP" updates/
-./watch-updates.sh --once
+cp "$ZIP" updates/.incoming-v0.2.3.zip
+mv updates/.incoming-v0.2.3.zip "updates/$(basename "$ZIP")"
+./watch-updates.sh --once --retry
 ```
 
 If you have an existing working notarization credential profile from Error, you may specify that profile instead; the watcher stores only the certificate fingerprint and profile name in local state. It does not store passwords in source.
 
-For subsequent releases, reuse the existing configured watcher; do not recreate its signing profile or copy another watcher over it. Start the watcher continuously with `./watch-updates.sh --watch`; or install a login LaunchAgent using `./watch-updates.sh --install-agent`. Stop the foreground watcher with Ctrl-C. Use only one watcher at a time.
+For subsequent releases, reuse watcher 1.2.0+ and the existing signing profile. The watcher installs later verified watcher changes as part of their source release. Start the watcher continuously with `./watch-updates.sh --watch`; or install a login LaunchAgent using `./watch-updates.sh --install-agent`. Stop the foreground watcher with Ctrl-C. Use only one watcher at a time.
 
 Sequence: validate the ZIP manifest and hashes; confirm main and remote/tag state; stage source; run offline/native tests; build universal arm64/x86_64; verify identity and architecture; sign app with hardened runtime/camera entitlement; notarize and staple app and DMG; commit managed source; push main/tag atomically; publish verified assets to a GitHub draft release and then publish it; archive the processed source ZIP.
 
-The installable output is `dist/AirPunch-X.Y.Z-universal.dmg` with checksum, plus a GitHub Release. The watcher leaves failed ZIPs and logs intact under `.airpunch-release/`. Use `./watch-updates.sh --status` and inspect build.log in the job's artifacts. After correcting an environment issue run `./watch-updates.sh --once --retry`. Published version tags and assets are never overwritten.
+The installable DMG is `dist/AirPunch-X.Y.Z-universal.dmg` with checksum, plus a GitHub Release. The signed update ZIP, signed appcast, update metadata and any delta are archived under `dist/vX.Y.Z/` and published to GitHub alongside the DMG.
+
+## Failed release cleanup
+
+Watcher 1.2.0 retains build and transaction logs in `.airpunch-release/jobs/` and quarantines failed source ZIPs under `updates/failed/vX.Y.Z-HASH/` (with a failure.json receipt). It does not delete source or history. If a failed version has a stable valid higher-version/higher-build source ZIP queued, the watcher can clean the lower failure automatically and continue:
+
+```sh
+./watch-updates.sh --once
+```
+
+To clean recorded failures without waiting for a successor, stop any running watcher and execute:
+
+```sh
+./watch-updates.sh --status
+./watch-updates.sh --clean-failed
+```
+
+Only failures that never passed the validated pre-commit checkpoint (or failed before staging) can be quarantined. The watcher checks local tags, remote tags, release existence and transaction base/phase. Built, applying, committed, pushed or published transactions are never skipped; run `./watch-updates.sh --once --retry` to resume them. Network or state uncertainty stops cleanup. Existing release assets are never deleted or overwritten. A failed build that has been fixed locally can be retried with `--once --retry` when the same trusted ZIP is still queued; a changed source requires a new versioned package. Do not modify stage files manually.
+
+## In-app updates (Sparkle)
+
+The first Sparkle-enabled release must be installed from its notarized DMG once, since earlier builds cannot check for updates. Subsequent AirPunch → Check for Updates… installs from the signed GitHub appcast. Automatic checks are enabled by default and can be disabled in the app menu. Actual update installation needs user approval; checks/relaunch are deferred until no unsaved session, recording, playback, file operation, camera/file source, Edit pads or Mouse demo is active.
+
+The release script pins Sparkle 2.11.1, downloads the official release binary and checks the published SHA-256 digest, selects the universal framework, and creates or reuses a permanent EdDSA private key in the login Keychain using account `com.sylwesterdigital.airpunch`. This key is distinct from Error's, and is never included in source or the app. The public key is recorded in local `.airpunch-release/sparkle/` and in the release bundle and metadata. Preserve the original private key securely; if a published key exists but is missing locally, the build refuses to replace it.
+
+The release appcast URL is `https://github.com/sylwesterdigital/airpunch/releases/latest/download/appcast.xml`. The app, its Sparkle framework and helpers are signed and notarized. The update archive contains that exact stapled app; generate_appcast signs the feed and embeds release notes, then sign_update verifies the feed before assets can be published. The watcher validates asset hashes/metadata, publishes the GitHub release and verifies the public latest-feed bytes. New delta files, when available, are built from the previous exact published ZIP. A private repo cannot use this anonymous public feed; no visibility change is performed.
+
+Local `--development` builds omit Sparkle and its Keychain operations, so they can be built offline without distribution credentials.
 
 ## Future releases
 
@@ -92,8 +125,9 @@ Move the new ZIP atomically into updates/ on the Mac (e.g. copy to a temporary f
 - VideoRenderer: MetalKit quad rendering through CVMetalTextureCache; aspect-fit and mirror.
 - Stage: native AppKit overlay, circles, finger sticks, dragging and hit flash.
 - HitEngine: normalized pad geometry; swept-segment overlap; per-finger/pad contacts; motion velocity, cooldown, exit margin and missing-sample reset.
-- Synth: 16 player nodes and six deterministic precomputed one-shot AVAudioPCMBuffer voices.
+- Synth: 16 player nodes and ten deterministic precomputed one-shot AVAudioPCMBuffer voices.
 - SessionData: versioned package metadata, immutable raw hit and landmark streams, quantization and playback overrides, event cursor, validated safe package reads/writes.
 - SessionVideoRecorder: bounded asynchronous H.264 MOV encoding (raw source only), timestamp offset and dropped-frame count.
 - SessionStudio / SessionTimeline: detachable recorder and transport, read-only hit lanes, seek, tempo/grid/strength, per-pad voice overrides, raw video preview, portable package or drums-only copy.
+- Sparkle: release-only SPUStandardUpdaterController with active-session guard; signed appcast/update assets generated by the release script, not the application.
 - NativeSmokeTest: geometry, finger mapping, swept collision, exit/reacquire, waveform sample bounds, Metal pipeline setup, recording metadata round-trip, transport cursor, quantization, and synthetic video encoding. No camera permission or audio playback required.

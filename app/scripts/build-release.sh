@@ -38,6 +38,7 @@ if [[ "$mode" == development ]]; then
     exit 0
 fi
 
+[[ "${AIRPUNCH_SPARKLE_PUBLISH:-}" == 1 ]] || { echo "Use the updated Sparkle-aware AirPunch watch-updates.sh (1.2.0+) to build the release." >&2; exit 1; }
 identity="${AIRPUNCH_SIGN_IDENTITY:?Set AIRPUNCH_SIGN_IDENTITY to a Developer ID Application identity}"
 profile="${AIRPUNCH_NOTARY_PROFILE:?Set AIRPUNCH_NOTARY_PROFILE to an existing Keychain notarytool profile}"
 name="AirPunch-${version}-universal.dmg"
@@ -51,10 +52,18 @@ if not any(identity.upper()==h.upper() or identity==n for h,n in rows):
     raise SystemExit("Developer ID Application identity not found in the current user Keychain")
 ' "$identity"
 xcrun notarytool history --keychain-profile "$profile" >/dev/null
-echo "Building AirPunch v$version ($build), universal arm64 + x86_64"
+# Keep the release identity/cache outside temporary source staging.
+state="${AIRPUNCH_RELEASE_STATE:-$ROOT/../.airpunch-release}"
+sparkle_work="$tmp/sparkle"
+"$PYTHON" "$ROOT/scripts/sparkle-release.py" prepare --work "$sparkle_work" --state "$state" --previous-version "${AIRPUNCH_PREVIOUS_SPARKLE_VERSION:-}"
+sparkle_framework="$(cat "$sparkle_work/framework-path.txt")"
+sparkle_parent="$(dirname "$sparkle_framework")"
+echo "Building AirPunch v$version ($build), universal arm64 + x86_64, with Sparkle"
 xcodebuild -project "$project" -scheme AirPunch -configuration Release -destination 'generic/platform=macOS' \
     -derivedDataPath "$tmp/derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-    'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO build
+    'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=AIRPUNCH_SPARKLE' \
+    "FRAMEWORK_SEARCH_PATHS=\"$sparkle_parent\"" 'OTHER_LDFLAGS=-framework Sparkle' build
 app="$tmp/derived/Build/Products/Release/AirPunch.app"
 exe="$app/Contents/MacOS/AirPunch"
 [[ -x "$exe" ]] || { echo "Missing built executable" >&2; exit 1; }
@@ -69,9 +78,25 @@ echo "Verified arm64 and x86_64"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" == com.sylwesterdigital.airpunch ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" == "$version" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" == "$build" ]]
+# Embed the official universal Sparkle framework and sign nested code first.
+mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
+ditto "$sparkle_framework" "$app/Contents/Frameworks/Sparkle.framework"
+cp "$sparkle_work/Sparkle-LICENSE.txt" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+"$PYTHON" "$ROOT/scripts/sparkle-release.py" plist --work "$sparkle_work" --plist "$app/Contents/Info.plist"
+xcrun lipo "$sparkle/Versions/B/Sparkle" -verify_arch arm64 x86_64
+# The app is not sandboxed. Sparkle's standalone XPC services are optional;
+# remove unused ones as recommended by Sparkle to reduce bundle surface.
+rm -rf "$sparkle/Versions/B/XPCServices"
+[[ ! -L "$sparkle/XPCServices" ]] || rm "$sparkle/XPCServices"
+for helper in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app"; do
+    [[ -e "$helper" ]] || { echo "Missing Sparkle helper: $helper" >&2; exit 1; }
+    codesign --force --sign "$identity" --options runtime --timestamp "$helper"
+done
+codesign --force --sign "$identity" --options runtime --timestamp "$sparkle"
 codesign --force --sign "$identity" --options runtime --timestamp --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-echo "Running native collision, synthesis and Metal smoke test"
+echo "Running native collision, synthesis, Metal and session smoke tests"
 "$exe" --self-test
 # Keep a symbol archive locally for debugging crash reports (not distributed in DMG).
 if [[ -d "$tmp/derived/Build/Products/Release/AirPunch.app.dSYM" ]]; then
@@ -110,4 +135,7 @@ hdiutil verify "$tmp/$name"
 # The checksums are generated after stapling (the file has changed).
 mv "$tmp/$name" "$out/$name"
 (cd "$out"; shasum -a 256 "$name" > "$name.sha256")
+# Sparkle receives a ZIP of the exact notarized and stapled application.
+"$PYTHON" "$ROOT/scripts/sparkle-release.py" finalize --work "$sparkle_work" --app "$app" \
+    --notes "$ROOT/RELEASE_NOTES.md" --output "$out" --version "$version" --build "$build"
 echo "Signed and notarized: $out/$name"

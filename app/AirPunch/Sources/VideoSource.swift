@@ -89,11 +89,14 @@ final class VideoSource {
     private var timer: Timer?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
+    /// Capture or local source playback is active; update checks are deferred.
+    private var sourceRequested=false
+    var isActive: Bool { sourceRequested || session != nil || player != nil }
     static func devices() -> [AVCaptureDevice] {
         AVCaptureDevice.devices(for:.video)
     }
     func stop() {
-        generation=UUID(); timer?.invalidate(); timer=nil
+        generation=UUID(); sourceRequested=false;timer?.invalidate(); timer=nil
         if let o=endObserver { NotificationCenter.default.removeObserver(o) }; endObserver=nil
         if let o=failureObserver { NotificationCenter.default.removeObserver(o) }; failureObserver=nil
         player?.pause(); player=nil; output=nil
@@ -111,7 +114,7 @@ final class VideoSource {
         })
     }
     func camera(_ device: AVCaptureDevice) {
-        stop(); let token=generation
+        stop();sourceRequested=true;let token=generation
         onStatus?("Requesting camera access…")
         AVCaptureDevice.requestAccess(for:.video) { [weak self] allowed in
             DispatchQueue.main.async {
@@ -150,7 +153,7 @@ final class VideoSource {
         }
     }
     func movie(_ url: URL) {
-        stop(); let token=generation
+        stop();sourceRequested=true;let token=generation
         let item=AVPlayerItem(url:url)
         let out=AVPlayerItemVideoOutput(pixelBufferAttributes:[
             kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,

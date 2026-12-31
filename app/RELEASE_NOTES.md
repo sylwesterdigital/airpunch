@@ -1,3 +1,26 @@
+# AirPunch 0.2.3 — macOS path regression hotfix
+
+- Reproduces the exact six offline test failures reported on the Mac with a symlinked temporary directory.
+- Normalizes test fixture roots to physical paths, matching the production watcher and Sparkle distribution discovery behavior. macOS /var and /private/var refer to the same location.
+- Adds regression checks for an aliased repository root, aliased Sparkle distribution and rejection of a symlinked incoming ZIP. No validation or signing checks bypassed.
+- Supersedes failed 0.2.2/build 4 with 0.2.3/build 5. The watcher remains 1.2.0, byte-for-byte unchanged; existing Keychain and deployment configuration remain valid.
+
+# AirPunch 0.2.2 — Signed updates and failure recovery
+
+Watcher 1.2.0:
+- Adds `--clean-failed` to quarantine known pre-commit failed archives and preserve transaction/build logs.
+- Automatically quarantines a safe failure when a stable, valid higher-version/higher-build source ZIP is queued. Never skips a built, applying, committed, pushed or published transaction.
+- Checks local/remote tags and release state before cleanup; no history or published assets are removed.
+- Retains the existing Developer ID/notarytool configuration.
+
+Native app/release:
+- Adds release-only Sparkle 2.11.1 integration with Check for Updates and automatic-check preference.
+- Defers update checks and relaunch while live capture, Mouse demo, editing, recording, playback, file operations or unsaved sessions are active.
+- Signs and notarizes the universal app and DMG. Generates the appcast, signed update ZIP, and optional later deltas; verifies public feed publication.
+- AirPunch's Keychain EdDSA identity is separate from Error. No private key in source.
+- First updater-enabled DMG requires manual installation; future releases update in-app. Public GitHub release downloads are required.
+- Carries forward the v0.2.1 compiler fixes and Studio features unchanged.
+
 # AirPunch 0.2.1 — Studio compile hotfix
 
 - Addresses the actual Xcode 16/macOS 15.2 SDK build failure reported for v0.2.0: explicitly typed playback event construction and deterministic sorting; no chained tuple inference.

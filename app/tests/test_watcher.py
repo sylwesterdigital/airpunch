@@ -32,7 +32,7 @@ class ReleaseTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.fixture_dir = tempfile.TemporaryDirectory()
-        output = Path(cls.fixture_dir.name)
+        output = Path(cls.fixture_dir.name).resolve()
         subprocess.run([sys.executable, str(PACKAGE), "--output", str(output)], check=True, stdout=subprocess.DEVNULL)
         cls.original = next(output.glob("*.zip"))
     @classmethod
@@ -40,7 +40,7 @@ class ReleaseTests(unittest.TestCase):
         cls.fixture_dir.cleanup()
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.w = load_watcher(self.root)
     def tearDown(self):
         self.tmp.cleanup()

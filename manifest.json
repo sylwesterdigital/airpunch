@@ -1,12 +1,12 @@
 {
-  "build": 3,
+  "build": 5,
   "bundle_id": "com.sylwesterdigital.airpunch",
   "executables": [
     "app/scripts/build-release.sh",
     "watch-updates.sh"
   ],
   "files": {
-    "README.md": "8fe502d31bbdfb8ef9d1337a192c86e6051d7a09c7e77c22f2e052740c508e69",
+    "README.md": "037327f4e67073139c831a0aefc6a322e3b4dae56e9d61b331dc735d9cb2d7ad",
     "app/AirPunch.xcodeproj/project.pbxproj": "5fbfbcbd98d5f25773868b3b215eafd7bcd1e53de304080a4a3a7477639f4ef3",
     "app/AirPunch.xcodeproj/xcshareddata/xcschemes/AirPunch.xcscheme": "bb27df405806b6a1fe80664f6f545b447f81c04d32ae6dc95f571b8c07ec3984",
     "app/AirPunch/AirPunch.entitlements": "1f75175b852f7469cf17704e765bf5deede47f5413eadb0ed12f9e400604f0fd",
@@ -20,20 +20,23 @@
     "app/AirPunch/Sources/Stage.swift": "5336971203bd1de5d7d7031746fd3810aa19238971953d59f8719f9cab542dc1",
     "app/AirPunch/Sources/Synth.swift": "83b7867793b262355333e1bc49f572e596bc07b892aae13c6763fd3a48d10265",
     "app/AirPunch/Sources/VideoRenderer.swift": "6bfae73ca8ad3b1399bcdd39b151b0db1ab36cc430a0d370ce28aa4e461e9713",
-    "app/AirPunch/Sources/VideoSource.swift": "6b85457372a73ccdcca9826625da2a7dc9852f564b0d2959e556adf8a32cb6ec",
-    "app/AirPunch/Sources/main.swift": "4696470cc596647158176257f65c90167404c5570ed59784ce0da7df8c4d8643",
-    "app/README.md": "19e1372c1e89dcc0985500a5afad3d718d936513a99e572ea621768cd0c5fc7f",
-    "app/RELEASE_NOTES.md": "48b2c5aa52985f5eef42c1b9a1e6f772e21b9968c246fa41cdf7661307fdaabb",
-    "app/Version.xcconfig": "ea03f2b844a36476df6cbc5c126ebf1041b2fccb9436d79a3601a24d4b4c8245",
-    "app/scripts/build-release.sh": "220b1989fc310eff862ad5e5b0ae626ad6b6c19057bad46f6bf702f91709538c",
+    "app/AirPunch/Sources/VideoSource.swift": "154c9f1d057f3bd970a5c5b7acf7fc9f9ab844ad2e9fa865cf0f8afae3838b25",
+    "app/AirPunch/Sources/main.swift": "35c7261d8d35f496bda556a4d5bea053b58dbe9321518523e8c2168bce1b5157",
+    "app/README.md": "e979791ae775f712fba4b773ee96bd311ba33526ddf8e53d23b588a6f60eceb0",
+    "app/RELEASE_NOTES.md": "f4e069851ddbf391059112d40bfb3f3babe43aa690300abb28427ab8e5867a10",
+    "app/Version.xcconfig": "df7425202d8487a525b25dda9f73e753d28bfbf5fdb5a5cd40cb0d0f8f915609",
+    "app/scripts/build-release.sh": "fb321fa850306fa2a4a3ab08be403a6c031e4b4cb7feccac93701988c284f58c",
     "app/scripts/package-update.py": "5ecefabd35b66a4c1f98e668587ac26780b3e3d37d55ce1954ce6e5f9854ad94",
+    "app/scripts/sparkle-release.py": "b713a6bd8572c44efba18b0886da6d2fcb3c6d78ff9a9890f52f1c8646227982",
+    "app/tests/test_failed_cleanup.py": "f04e96cd7f532a9bea4d7178017f7d5c36d115d3e567967432876ddb4e3e194c",
     "app/tests/test_release_arch.py": "3d11d94ad925d0af2c86d3df048c4c1e45f56c09c4a1baf64b5d605c78f6d96e",
+    "app/tests/test_sparkle_release.py": "4a47d929b35f5b8763d3b6b77a28f60bd166ed09eb48f6b7c51abee595b35d12",
     "app/tests/test_studio_project.py": "fb24f0f2192c9b1521719e7fd383d41f5b3d9da557c9cfcba4546ec16a4bab05",
-    "app/tests/test_watcher.py": "547dc63ab4ef57823cd3d575853a629419aea4d653b4736faf1cfb65462ae2d7",
-    "watch-updates.sh": "215fc987c4b8d8236084ff3c29e696d77bde0bf837ea2820829208b4363a0295"
+    "app/tests/test_watcher.py": "0fcb942142798237566bfb036c2fcbca6c67d1c1594455af2f4db75e8a1fe8bd",
+    "watch-updates.sh": "76abb411f13ca82dce46b83ec4e5d55fd3c73f2ec0727f6560f231240d36c9d9"
   },
   "format": 1,
   "product": "AirPunch",
   "repository": "sylwesterdigital/airpunch",
-  "version": "0.2.1"
+  "version": "0.2.3"
 }

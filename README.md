@@ -1,6 +1,6 @@
 # AirPunch
 
-Native macOS motion instrument by Sylwester Digital. **v0.2.1 — Session Studio hotfix**.
+Native macOS motion instrument by Sylwester Digital. **v0.2.3 — Studio and signed updates**.
 
 AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. It uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native UI, AVFoundation for source and session video, and AVAudioEngine for polyphonic sound.
 
@@ -36,8 +36,14 @@ Raw video and synthesized event playback share a monotonic session timeline, but
 - v0.5.0: detachable reactive Metal shader output and performance mapping.
 - v0.6.0: MIDI and synchronized audiovisual export.
 
+## App updates
+
+Starting with v0.2.3, installed release builds include Sparkle and the menu items **AirPunch → Check for Updates…** and **Automatically Check for Updates**. Install the first Sparkle-enabled DMG manually; later releases can be installed from inside the app. Automatic checks are enabled by default, but updates require user approval. Save the active session, stop recording or playback, select No source, and disable Edit pads/Mouse demo before checking or installing. Session packages and local pad mappings stay separate from the application.
+
+The update feed uses AirPunch's GitHub Releases and an AirPunch-specific EdDSA identity in the developer's login Keychain, separate from Error. Signed appcasts and signed update archives are verified; the app and DMG remain Developer ID signed and notarized. Public download access to the release assets is required. The watcher does not change repository visibility.
+
 ## Developer / updates
 
 See [developer workflow](app/README.md). Open `app/AirPunch.xcodeproj` in Xcode. macOS 13+ on a Metal-capable Mac; universal builds target arm64 and x86_64.
 
-Drop trusted `AIRPUNCH_RELEASE_vX.Y.Z.zip` source ZIPs into the repository's `updates/` directory. The existing watcher validates a version bump, tests staged source, builds/signs/notarizes a universal DMG, and publishes source, tag and release. No Sparkle or in-app update feed.
+Drop trusted `AIRPUNCH_RELEASE_vX.Y.Z.zip` source ZIPs into the repository's `updates/` directory. Watcher 1.2.0 validates a version bump, tests staged source, builds/signs/notarizes universal DMG and app, generates signed Sparkle assets, and publishes source, tag and verified release. Failed pre-commit ZIPs can be quarantined with `--clean-failed`; a verified higher-version ZIP automatically supersedes a safe failure. Job logs, local history and published releases are retained.
