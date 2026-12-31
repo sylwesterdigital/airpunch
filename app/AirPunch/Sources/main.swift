@@ -1,0 +1,307 @@
+import AppKit
+import Metal
+import AVFoundation
+import QuartzCore
+import UniformTypeIdentifiers
+
+let background = NSColor(srgbRed:0.045,green:0.065,blue:0.083,alpha:1)
+let ink=NSColor(srgbRed:0.89,green:0.94,blue:0.96,alpha:1)
+let muted=NSColor(srgbRed:0.53,green:0.64,blue:0.70,alpha:1)
+let accent=NSColor(srgbRed:0.32,green:0.89,blue:0.78,alpha:1)
+func label(_ string:String,size:CGFloat=12,color:NSColor=ink,weight:NSFont.Weight = .regular,mono:Bool=false) -> NSTextField {
+    let l=NSTextField(labelWithString:string)
+    l.font=mono ? NSFont.monospacedSystemFont(ofSize:size,weight:weight) : NSFont.systemFont(ofSize:size,weight:weight)
+    l.textColor=color; l.lineBreakMode = .byTruncatingTail
+    return l
+}
+func stack(_ axis:NSUserInterfaceLayoutOrientation,_ views:[NSView],spacing:CGFloat=8) -> NSStackView {
+    let v=NSStackView(views:views);v.orientation=axis;v.spacing=spacing
+    v.alignment=axis == .vertical ? .leading : .centerY
+    return v
+}
+func spacer() -> NSView { let v=NSView();v.setContentHuggingPriority(.defaultLow,for:.horizontal);return v }
+func separator() -> NSBox { let b=NSBox();b.boxType = .separator;return b }
+
+final class AirPunch: NSObject, NSApplicationDelegate {
+    var window:NSWindow!
+    let stage=Stage()
+    let source=VideoSource()
+    let synth=Synth()
+    let hitEngine=HitEngine()
+    var renderer: VideoRenderer!
+    var pads=Pad.defaults
+    var selected: UUID?
+    var counts:[UUID:Int]=[:], levels:[UUID:Double]=[:], hitCount=0
+    var history:[Hit]=[]
+    var started=CACurrentMediaTime(),lastTracking=0.0
+    var rawSticks:[Stick]=[]
+    var currentDevices:[AVCaptureDevice]=[]
+    var edit=false,demo=false,mirror=true
+    var timer:Timer?
+    var mousePrevious:Point?
+    var audioStatus=""
+    let sourcePopup=NSPopUpButton(frame:.zero,pullsDown:false)
+    let selectPopup=NSPopUpButton(frame:.zero,pullsDown:false)
+    let voicePopup=NSPopUpButton(frame:.zero,pullsDown:false)
+    let fingerPopup=NSPopUpButton(frame:.zero,pullsDown:false)
+    let sizeSlider=NSSlider(value:0.09,minValue:0.035,maxValue:0.20,target:nil,action:nil)
+    let volumeSlider=NSSlider(value:0.65,minValue:0,maxValue:1,target:nil,action:nil)
+    let countLabel=label("0000",size:36,color:accent,weight:.bold,mono:true)
+    let timeLabel=label("00:00",size:24,color:ink,weight:.medium,mono:true)
+    let trackLabel=label("0 HANDS",color:muted,weight:.semibold,mono:true)
+    let statusLabel=label("NO SOURCE",color:muted,weight:.medium)
+    let editorLabel=label("PAD MAPPING",color:muted,weight:.semibold,mono:true)
+    let padList=NSStackView(frame:.zero)
+    let hitTimeline=HitTimeline()
+    let historyLabel=label("No hits yet",color:muted,mono:true)
+    let hint=label("Move a fingertip across a ring to trigger its sound.",color:muted)
+    let editButton=NSButton(checkboxWithTitle:"Edit pads",target:nil,action:nil)
+    let demoButton=NSButton(checkboxWithTitle:"Mouse demo",target:nil,action:nil)
+    let mirrorButton=NSButton(checkboxWithTitle:"Mirror",target:nil,action:nil)
+    var previewButton:NSButton!
+    var removeButton:NSButton!
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        NSApp.appearance=NSAppearance(named:.darkAqua)
+        guard let device=MTLCreateSystemDefaultDevice(),let r=try? VideoRenderer(device:device) else {
+            let a=NSAlert();a.messageText="AirPunch requires a working Metal device";a.runModal();NSApp.terminate(nil);return
+        }
+        renderer=r
+        if let data=UserDefaults.standard.data(forKey:"airpunch.pads.v1"),
+           let saved=try? JSONDecoder().decode([Pad].self,from:data),!saved.isEmpty,saved.count<=12,
+           Set(saved.map{$0.id}).count==saved.count,
+           saved.allSatisfy({$0.radius.isFinite && $0.radius>=0.035 && $0.radius<=0.20 && (0...1).contains($0.center.x) && (0...1).contains($0.center.y)}) { pads=saved }
+        selected=pads.first?.id
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:1280,height:800),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window.title="AirPunch — Motion Instrument";window.minSize=NSSize(width:1020,height:780)
+        window.backgroundColor=background;window.center()
+        buildUI()
+        source.onFrame={ [weak self] buffer in
+            guard let self=self else{return}; self.renderer.setImage(buffer)
+            if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset() }
+            self.stage.aspect=self.renderer.aspect; self.stage.hasVideo=true
+        }
+        source.onHands={ [weak self] sticks,time in self?.receive(sticks,time:time) }
+        source.onStatus={ [weak self] s in self?.setStatus(s) }
+        stage.onSelect={ [weak self] id in self?.select(id) }
+        stage.onMove={ [weak self] id,p in
+            guard let self=self,let i=self.pads.firstIndex(where:{$0.id==id}) else{return}
+            self.pads[i].center=p;self.updateStage();self.save()
+        }
+        stage.onMouse={ [weak self] p in self?.mouse(p) }
+        do { try synth.start() } catch { audioStatus=" · Audio unavailable";setStatus("NO SOURCE") }
+        refreshDevices();refreshMapping();updateStage();refreshTelemetry()
+        timer=Timer(timeInterval:1.0/30,repeats:true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer!,forMode:.common)
+        window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
+    func applicationWillTerminate(_ notification:Notification) { source.stop();timer?.invalidate();synth.engine.stop();save() }
+    func button(_ title:String,_ action:Selector)->NSButton { NSButton(title:title,target:self,action:action) }
+    func buildUI() {
+        let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
+        let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.1.0"
+        let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel],spacing:14)
+        let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
+        sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
+        sourcePopup.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        mirrorButton.target=self;mirrorButton.action=#selector(toggleMirror);mirrorButton.state = .on
+        demoButton.target=self;demoButton.action=#selector(toggleDemo)
+        editButton.target=self;editButton.action=#selector(toggleEdit)
+        let toolbar=stack(.horizontal,[label("INPUT",color:muted,weight:.semibold,mono:true),sourcePopup,cameraRefresh,spacer(),mirrorButton,demoButton,editButton],spacing:12)
+        let stageBox=NSView();stageBox.wantsLayer=true;stageBox.layer?.backgroundColor=NSColor.black.cgColor
+        stageBox.layer?.cornerRadius=9;stageBox.layer?.masksToBounds=true
+        for v in [renderer.view as NSView,stage as NSView] {
+            stageBox.addSubview(v);v.translatesAutoresizingMaskIntoConstraints=false
+            NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo:stageBox.leadingAnchor),v.trailingAnchor.constraint(equalTo:stageBox.trailingAnchor),
+                v.topAnchor.constraint(equalTo:stageBox.topAnchor),v.bottomAnchor.constraint(equalTo:stageBox.bottomAnchor)])
+        }
+        let stageInfo=stack(.horizontal,[statusLabel,spacer(),label("METAL  /  VISION",color:accent,weight:.medium,mono:true)])
+        let side=NSView();side.wantsLayer=true;side.layer?.cornerRadius=9
+        side.layer?.backgroundColor=NSColor(srgbRed:0.072,green:0.101,blue:0.128,alpha:1).cgColor
+        let stats=stack(.horizontal,[stack(.vertical,[label("TOTAL HITS",color:muted,weight:.medium,mono:true),countLabel],spacing:3),spacer(),
+                                     stack(.vertical,[label("ELAPSED",color:muted,weight:.medium,mono:true),timeLabel],spacing:3)],spacing:10)
+        let sideTitle=stack(.horizontal,[label("PERFORMANCE",size:13,color:ink,weight:.bold,mono:true),spacer(),button("Reset",#selector(resetStats))])
+        padList.orientation = .vertical;padList.alignment = .leading;padList.spacing=5
+        let scroll=NSScrollView();scroll.hasVerticalScroller=true;scroll.drawsBackground=false
+        let doc=NSView();scroll.documentView=doc;doc.translatesAutoresizingMaskIntoConstraints=false
+        doc.addSubview(padList);padList.translatesAutoresizingMaskIntoConstraints=false
+        NSLayoutConstraint.activate([doc.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor),
+            doc.leadingAnchor.constraint(equalTo:scroll.contentView.leadingAnchor),doc.topAnchor.constraint(equalTo:scroll.contentView.topAnchor),
+            padList.leadingAnchor.constraint(equalTo:doc.leadingAnchor),padList.trailingAnchor.constraint(equalTo:doc.trailingAnchor),
+            padList.topAnchor.constraint(equalTo:doc.topAnchor),padList.bottomAnchor.constraint(equalTo:doc.bottomAnchor)])
+        scroll.heightAnchor.constraint(equalToConstant:142).isActive=true
+        selectPopup.target=self;selectPopup.action=#selector(selectedChanged)
+        voicePopup.addItems(withTitles:Voice.allCases.map{$0.title});voicePopup.target=self;voicePopup.action=#selector(mappingChanged)
+        fingerPopup.addItems(withTitles:["Any fingertip"]+Finger.allCases.map{$0.title});fingerPopup.target=self;fingerPopup.action=#selector(mappingChanged)
+        sizeSlider.target=self;sizeSlider.action=#selector(mappingChanged);sizeSlider.isContinuous=true
+        volumeSlider.target=self;volumeSlider.action=#selector(volumeChanged)
+        previewButton=button("Audition",#selector(audition));removeButton=button("− Remove",#selector(removePad))
+        let controls=[stack(.horizontal,[label("Pad",color:muted),spacer(),selectPopup]),stack(.horizontal,[label("Sound",color:muted),spacer(),voicePopup]),
+                      stack(.horizontal,[label("Finger",color:muted),spacer(),fingerPopup]),
+                      stack(.horizontal,[label("Radius",color:muted),sizeSlider]),
+                      stack(.horizontal,[button("+ Add",#selector(addPad)),removeButton,spacer(),previewButton]),
+                      stack(.horizontal,[label("Output",color:muted),volumeSlider])]
+        hitTimeline.heightAnchor.constraint(equalToConstant:48).isActive=true
+        let sideStack=stack(.vertical,[sideTitle,stats,hitTimeline,separator(),label("PADS  /  HIT COUNT",color:muted,weight:.semibold,mono:true),scroll,
+                                      historyLabel,separator(),editorLabel]+controls,spacing:8)
+        side.addSubview(sideStack);sideStack.translatesAutoresizingMaskIntoConstraints=false
+        for v in sideStack.arrangedSubviews { v.widthAnchor.constraint(equalTo:sideStack.widthAnchor).isActive=true }
+        for v in [selectPopup,voicePopup,fingerPopup] { v.widthAnchor.constraint(greaterThanOrEqualToConstant:135).isActive=true }
+        NSLayoutConstraint.activate([sideStack.leadingAnchor.constraint(equalTo:side.leadingAnchor,constant:16),
+            sideStack.trailingAnchor.constraint(equalTo:side.trailingAnchor,constant:-16),sideStack.topAnchor.constraint(equalTo:side.topAnchor,constant:16),
+            sideStack.bottomAnchor.constraint(lessThanOrEqualTo:side.bottomAnchor,constant:-12)])
+        for v in [header,toolbar,stageBox,stageInfo,side,hint] {root.addSubview(v);v.translatesAutoresizingMaskIntoConstraints=false}
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo:root.leadingAnchor,constant:22),header.trailingAnchor.constraint(equalTo:root.trailingAnchor,constant:-22),header.topAnchor.constraint(equalTo:root.topAnchor,constant:16),
+            toolbar.leadingAnchor.constraint(equalTo:header.leadingAnchor),toolbar.trailingAnchor.constraint(equalTo:header.trailingAnchor),toolbar.topAnchor.constraint(equalTo:header.bottomAnchor,constant:15),
+            stageBox.leadingAnchor.constraint(equalTo:header.leadingAnchor),stageBox.topAnchor.constraint(equalTo:toolbar.bottomAnchor,constant:14),
+            side.leadingAnchor.constraint(equalTo:stageBox.trailingAnchor,constant:14),side.trailingAnchor.constraint(equalTo:header.trailingAnchor),side.topAnchor.constraint(equalTo:stageBox.topAnchor),
+            side.widthAnchor.constraint(equalToConstant:322),
+            stageInfo.topAnchor.constraint(equalTo:stageBox.bottomAnchor,constant:8),stageInfo.leadingAnchor.constraint(equalTo:stageBox.leadingAnchor),stageInfo.trailingAnchor.constraint(equalTo:stageBox.trailingAnchor),
+            hint.leadingAnchor.constraint(equalTo:header.leadingAnchor),hint.topAnchor.constraint(equalTo:stageInfo.bottomAnchor,constant:9),hint.trailingAnchor.constraint(equalTo:stageInfo.trailingAnchor),
+            hint.bottomAnchor.constraint(equalTo:root.bottomAnchor,constant:-18),side.bottomAnchor.constraint(equalTo:hint.bottomAnchor)])
+        sourcePopup.widthAnchor.constraint(greaterThanOrEqualToConstant:200).isActive=true
+        statusLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+    }
+    func setStatus(_ value:String) { statusLabel.stringValue=value+audioStatus }
+    func refreshDevices() {
+        currentDevices=VideoSource.devices()
+        sourcePopup.removeAllItems();sourcePopup.addItem(withTitle:"No source")
+        for (i,device) in currentDevices.enumerated() { sourcePopup.addItem(withTitle:"\(i+1) · "+device.localizedName+"  [Camera]") }
+        sourcePopup.addItem(withTitle:"Open video file…");sourcePopup.selectItem(at:0)
+    }
+    @objc func refreshDevicesAction() { clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
+    func clearSource() {
+        renderer.setImage(nil);stage.hasVideo=false;stage.aspect=renderer.aspect;rawSticks=[];stage.sticks=[];lastTracking=0;hitEngine.reset()
+    }
+    @objc func sourceChanged() {
+        let index=sourcePopup.indexOfSelectedItem
+        if index==sourcePopup.numberOfItems-1 {
+            let panel=NSOpenPanel();panel.allowedContentTypes=[.movie,.video];panel.canChooseDirectories=false
+            if panel.runModal() == .OK,let url=panel.url { clearSource();setMirror(false);source.movie(url) }
+            else { source.stop();clearSource();sourcePopup.selectItem(at:0);setStatus("NO SOURCE") }
+        } else if index>0 && index<=currentDevices.count {
+            clearSource();setMirror(true);source.camera(currentDevices[index-1])
+        } else { source.stop();clearSource();setStatus("NO SOURCE") }
+    }
+    func setMirror(_ value:Bool) {
+        mirror=value;mirrorButton.state=value ? .on : .off
+        renderer.mirrored=value;renderer.view.needsDisplay=true
+        hitEngine.reset();stage.sticks=[];rawSticks=[]
+    }
+    @objc func toggleMirror() { setMirror(mirrorButton.state == .on) }
+    @objc func toggleEdit() {
+        edit=editButton.state == .on;stage.editing=edit;hitEngine.reset();mousePrevious=nil
+        hint.stringValue=edit ? "Drag circles on the video to position them. Disable Edit pads to play." : "Move a fingertip across a ring to trigger its sound."
+    }
+    @objc func toggleDemo() {
+        demo=demoButton.state == .on;stage.demo=demo;stage.sticks=[];mousePrevious=nil;hitEngine.reset()
+    }
+    func receive(_ sticks:[Stick],time:Double) {
+        rawSticks=sticks;lastTracking=CACurrentMediaTime()
+        if demo { return }
+        let display=sticks.map { s -> Stick in
+            if !mirror { return s }
+            return Stick(id:s.id,tip:Point(x:1-s.tip.x,y:s.tip.y),base:Point(x:1-s.base.x,y:s.base.y))
+        }
+        stage.sticks=display
+        if !edit { strike(hitEngine.update(sticks:display,pads:pads,time:time,aspect:stage.aspect)) }
+    }
+    func mouse(_ point:Point?) {
+        guard demo,!edit else{return}
+        guard let p=point else{stage.sticks=[];hitEngine.reset();mousePrevious=nil;return}
+        let old=mousePrevious ?? Point(x:p.x,y:p.y+0.06);mousePrevious=p
+        let stick=Stick(id:StickID(hand:99,finger:.index),tip:p,base:old)
+        stage.sticks=[stick]
+        // Mouse demo tests every pad regardless of its assigned finger.
+        let all=pads.map{ pad -> Pad in var p=pad;p.finger=nil;return p }
+        strike(hitEngine.update(sticks:[stick],pads:all,time:CACurrentMediaTime(),aspect:stage.aspect))
+    }
+    func strike(_ hits:[Hit]) {
+        for h in hits {
+            guard let p=pads.first(where:{$0.id==h.pad}) else{continue}
+            counts[p.id,default:0]+=1;hitCount+=1;levels[p.id]=h.velocity
+            stage.flashes[p.id]=CACurrentMediaTime();synth.trigger(p.voice,velocity:h.velocity)
+            history.append(Hit(pad:h.pad,velocity:h.velocity,time:CACurrentMediaTime()));if history.count>96 {history.removeFirst()}
+            historyLabel.stringValue="LAST  "+p.name+"  ·  "+String(Int(h.velocity*127))
+        }
+        if !hits.isEmpty { refreshTelemetry() }
+    }
+    func tick() {
+        if !demo && lastTracking>0 && CACurrentMediaTime()-lastTracking>0.35 {
+            stage.sticks=[];rawSticks=[];lastTracking=0;hitEngine.reset()
+        }
+        let elapsed=max(0,Int(CACurrentMediaTime()-started))
+        timeLabel.stringValue=String(format:"%02d:%02d",elapsed/60,elapsed%60)
+        trackLabel.stringValue=demo ? "MOUSE DEMO" : "\(Set(rawSticks.map{$0.id.hand}).count) HANDS  ·  \(rawSticks.count) TIPS"
+        hitTimeline.hits=history;hitTimeline.needsDisplay=true
+        if stage.flashes.values.contains(where:{CACurrentMediaTime()-$0<0.34}) {stage.needsDisplay=true}
+    }
+    func updateStage() {hitTimeline.colors=Dictionary(uniqueKeysWithValues:pads.map{($0.id,padColor($0))});stage.pads=pads;stage.selected=selected;stage.needsDisplay=true}
+    func save() { if let data=try? JSONEncoder().encode(pads) {UserDefaults.standard.set(data,forKey:"airpunch.pads.v1")} }
+    func select(_ id:UUID) {selected=id;refreshMapping();updateStage()}
+    @objc func selectedChanged() { let i=selectPopup.indexOfSelectedItem;if pads.indices.contains(i){select(pads[i].id)} }
+    func refreshMapping() {
+        selectPopup.removeAllItems();selectPopup.addItems(withTitles:pads.map{$0.name})
+        if let i=pads.firstIndex(where:{$0.id==selected}) {
+            let p=pads[i];selectPopup.selectItem(at:i)
+            voicePopup.selectItem(at:Voice.allCases.firstIndex(of:p.voice) ?? 0)
+            fingerPopup.selectItem(at:p.finger.flatMap{Finger.allCases.firstIndex(of:$0)}.map{$0+1} ?? 0)
+            sizeSlider.doubleValue=p.radius
+        }
+        removeButton.isEnabled=pads.count>1
+        refreshTelemetry()
+    }
+    @objc func mappingChanged() {
+        guard let i=pads.firstIndex(where:{$0.id==selected}) else{return}
+        let voiceIndex=voicePopup.indexOfSelectedItem,fingerIndex=fingerPopup.indexOfSelectedItem
+        if Voice.allCases.indices.contains(voiceIndex){pads[i].voice=Voice.allCases[voiceIndex]}
+        pads[i].finger=fingerIndex>0 && Finger.allCases.indices.contains(fingerIndex-1) ? Finger.allCases[fingerIndex-1]:nil
+        pads[i].radius=sizeSlider.doubleValue
+        let a=stage.aspect,r=pads[i].radius,rx=r/max(a,1),ry=r/max(1/a,1)
+        pads[i].center.x=max(rx,min(1-rx,pads[i].center.x));pads[i].center.y=max(ry,min(1-ry,pads[i].center.y))
+        hitEngine.reset();updateStage();save();refreshTelemetry()
+    }
+    @objc func addPad() {
+        guard pads.count<12 else{return}
+        let number=(1...99).first{n in !pads.contains{$0.name=="PAD \(n)"}} ?? 99
+        let p=Pad(name:"PAD \(number)",center:Point(x:0.5,y:0.72),radius:0.075,voice:Voice.allCases[pads.count%Voice.allCases.count],color:pads.count)
+        pads.append(p);selected=p.id;editButton.state = .on;toggleEdit();refreshMapping();updateStage();save()
+    }
+    @objc func removePad() {
+        guard pads.count>1,let id=selected else{return};pads.removeAll{$0.id==id};selected=pads.first?.id
+        counts[id]=nil;levels[id]=nil;stage.flashes[id]=nil;hitEngine.reset();refreshMapping();updateStage();save()
+    }
+    @objc func audition() {
+        if let p=pads.first(where:{$0.id==selected}){strike([Hit(pad:p.id,velocity:0.8,time:CACurrentMediaTime())])}
+    }
+    @objc func volumeChanged(){synth.volume=volumeSlider.floatValue}
+    @objc func resetStats() {counts=[:];levels=[:];history=[];hitCount=0;started=CACurrentMediaTime();stage.flashes=[:];historyLabel.stringValue="No hits yet";refreshTelemetry()}
+    func refreshTelemetry() {
+        countLabel.stringValue=String(format:"%04d",hitCount)
+        for v in padList.arrangedSubviews {padList.removeArrangedSubview(v);v.removeFromSuperview()}
+        for p in pads {
+            let dot=label("●",size:15,color:padColor(p))
+            let name=label(p.name,size:12,color:ink,weight:.semibold,mono:true)
+            let volume=levels[p.id] ?? 0
+            let bar=label(String(repeating:"▰",count:Int(volume*7))+String(repeating:"▱",count:7-Int(volume*7)),size:10,color:padColor(p),mono:true)
+            let count=label(String(format:"%03d",counts[p.id] ?? 0),size:12,color:muted,mono:true)
+            let row=stack(.horizontal,[dot,name,spacer(),bar,count],spacing:7)
+            padList.addArrangedSubview(row);row.widthAnchor.constraint(equalTo:padList.widthAnchor).isActive=true
+        }
+    }
+}
+
+if CommandLine.arguments.contains("--self-test") {
+    do { try runSelfTest(); print("AirPunch native self-test passed");exit(0) }
+    catch { fputs("AirPunch self-test failed: \(error)\n",stderr);exit(1) }
+}
+let app=NSApplication.shared
+let delegate=AirPunch()
+app.delegate=delegate;app.setActivationPolicy(.regular)
+let menu=NSMenu()
+let appItem=NSMenuItem();menu.addItem(appItem)
+let submenu=NSMenu();submenu.addItem(withTitle:"Quit AirPunch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+appItem.submenu=submenu;app.mainMenu=menu
+app.run()
