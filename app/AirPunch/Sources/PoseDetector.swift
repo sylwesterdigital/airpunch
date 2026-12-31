@@ -8,11 +8,12 @@ import Foundation
 final class PoseDetector {
     private let body = VNDetectHumanBodyPoseRequest()
     private let face = VNDetectFaceLandmarksRequest()
-    func detect(_ buffer:CVPixelBuffer) -> MotionPose {
+    func detect(_ buffer:CVPixelBuffer,includeBody:Bool=true) -> MotionPose {
         var result=MotionPose()
+        result.bodyUpdated=includeBody
         let handler=VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:])
-        do {try handler.perform([body,face])} catch {return result}
-        if let observation=body.results?.first {
+        do {try handler.perform(includeBody ? [body,face] : [face])} catch {return result}
+        if includeBody,let observation=body.results?.first {
             typealias J=VNHumanBodyPoseObservation.JointName
             let edges:[(J,J)]=[
                 (.nose,.neck),(.nose,.leftEye),(.nose,.rightEye),(.leftEye,.leftEar),(.rightEye,.rightEar),
@@ -63,6 +64,19 @@ final class PoseDetector {
             let projected=points.map { -$0.x*aspect*ay+$0.y*ax }
             guard let lo=projected.min(),let hi=projected.max() else{return nil}
             return (hi-lo)/span
+        }
+        func bounds(_ points:[Point])->(Point,Double,Double)? {
+            let xs=points.map{$0.x},ys=points.map{$0.y}
+            guard let x0=xs.min(),let x1=xs.max(),let y0=ys.min(),let y1=ys.max() else{return nil}
+            return (Point(x:(x0+x1)/2,y:(y0+y1)/2),(x1-x0)/2,(y1-y0)/2)
+        }
+        result.leftEyeCenter=bounds(left)?.0;result.rightEyeCenter=bounds(right)?.0
+        result.noseCenter=bounds(path(landmarks.nose,closed:false))?.0
+        if let mouth=bounds(inner) {
+            result.mouthCenter=mouth.0;result.mouthRadiusX=mouth.1;result.mouthRadiusY=mouth.2
+        }
+        if let a=result.leftEyeCenter,let b=result.rightEyeCenter {
+            result.faceScale=a.distance(to:b,aspect:aspect)
         }
         result.leftEye=ratio(left);result.rightEye=ratio(right);result.mouth=ratio(inner)
         return result

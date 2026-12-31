@@ -34,6 +34,8 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     let stringGesture=StringGesture()
     let frameGesture=FrameGesture()
     let bubble=BubblePhysics()
+    let perspective=PerspectiveScale()
+    let arcade=FaceArcade()
     var lastMotionTick=0.0
     var lastBubbleSound=0.0
     var playMode:PlayMode = .pads
@@ -47,6 +49,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     let contactSlider=NSSlider(value:0.08,minValue:0.025,maxValue:0.14,target:nil,action:nil)
     let contactLabel=label("8%",color:muted,mono:true)
     let motionLabel=label("",color:accent,weight:.semibold,mono:true)
+    let adaptiveButton=NSButton(checkboxWithTitle:"Adaptive depth",target:nil,action:nil)
     let skeletonButton=NSButton(checkboxWithTitle:"Skeleton + face",target:nil,action:nil)
     var calibrateButton:NSButton!
     let studio=SessionStudio()
@@ -146,14 +149,14 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         buildUI()
         source.onFrame={ [weak self] buffer,time in
             guard let self=self else{return}; self.renderer.setImage(buffer)
-            if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset();self.resetString();self.bubble.reset(aspect:self.renderer.aspect) }
+            if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset();self.resetString();self.perspective.reset();self.arcade.clearTracking();self.bubble.reset(aspect:self.renderer.aspect) }
             self.stage.aspect=self.renderer.aspect; self.stage.hasVideo=true
             self.studio.recordFrame(buffer,time:time)
         }
-        source.onHands={ [weak self] sticks,bones,time in self?.receive(sticks,bones:bones,time:time) }
+        source.onHands={ [weak self] sticks,bones,scale,time in self?.receive(sticks,bones:bones,palmScale:scale,time:time) }
         source.onPose={ [weak self] pose,time in
-            guard let self=self,!self.demo,self.source.poseEnabled,CACurrentMediaTime()-time<0.8 else{return}
-            self.stage.pose=self.mirror ? pose.mirrored():pose;self.lastPose=time
+            guard let self=self,!self.demo,CACurrentMediaTime()-time<(self.playMode.usesFaceGame ? 0.30:0.8) else{return}
+            self.receivePose(pose,time:time)
         }
         source.onStatus={ [weak self] s in self?.setStatus(s) }
         stage.onSelect={ [weak self] id in self?.select(id) }
@@ -182,7 +185,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             self.sessionBadge.toolTip=text
             for control in self.captureControls {control.isEnabled = !locked}
             self.removeButton.isEnabled = !locked && self.pads.count>1
-            self.hitEngine.reset();self.resetString();self.calibrationDeadline=nil;self.refreshModeControls()
+            self.hitEngine.reset();self.resetString();self.calibrationDeadline=nil;self.arcade.clearTracking();self.refreshModeControls()
         }
         do { try synth.start() } catch { audioStatus=" · Audio unavailable";setStatus("NO SOURCE") }
         refreshDevices();refreshMapping();updateStage();refreshTelemetry()
@@ -217,7 +220,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     func buildUI() {
         let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
         let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.5"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.6"
         let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Session…",#selector(showStudio))],spacing:14)
         let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
         sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
@@ -225,7 +228,9 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         mirrorButton.target=self;mirrorButton.action=#selector(toggleMirror);mirrorButton.state = .on
         demoButton.target=self;demoButton.action=#selector(toggleDemo)
         editButton.target=self;editButton.action=#selector(toggleEdit)
-        let toolbar=stack(.horizontal,[label("INPUT",color:muted,weight:.semibold,mono:true),sourcePopup,cameraRefresh,spacer(),mirrorButton,demoButton,editButton],spacing:12)
+        adaptiveButton.target=self;adaptiveButton.action=#selector(toggleAdaptive);adaptiveButton.state = .on
+        adaptiveButton.toolTip="Estimate relative playing distance from palm size and eye spacing. Calibrate 15 cm for approximate physical reach."
+        let toolbar=stack(.horizontal,[label("INPUT",color:muted,weight:.semibold,mono:true),sourcePopup,cameraRefresh,spacer(),adaptiveButton,mirrorButton,demoButton,editButton],spacing:12)
         modePopup.addItems(withTitles:PlayMode.allCases.map{$0.title});modePopup.target=self;modePopup.action=#selector(modeChanged)
         tonePopup.addItems(withTitles:StringTone.allCases.map{$0.title});tonePopup.target=self;tonePopup.action=#selector(toneChanged)
         reachSlider.target=self;reachSlider.action=#selector(reachChanged);reachSlider.isContinuous=true
@@ -269,7 +274,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         volumeSlider.target=self;volumeSlider.action=#selector(volumeChanged)
         previewButton=button("Audition",#selector(audition));removeButton=button("− Remove",#selector(removePad))
         let addButton=button("+ Add",#selector(addPad))
-        captureControls=[sourcePopup,cameraRefresh,mirrorButton,demoButton,editButton,selectPopup,voicePopup,fingerPopup,sizeSlider,addButton,removeButton,modePopup,tonePopup,reachSlider,contactSlider,calibrateButton,skeletonButton]
+        captureControls=[sourcePopup,cameraRefresh,mirrorButton,demoButton,editButton,selectPopup,voicePopup,fingerPopup,sizeSlider,addButton,removeButton,modePopup,tonePopup,reachSlider,contactSlider,calibrateButton,skeletonButton,adaptiveButton]
         let controls=[stack(.horizontal,[label("Pad",color:muted),spacer(),selectPopup]),stack(.horizontal,[label("Sound",color:muted),spacer(),voicePopup]),
                       stack(.horizontal,[label("Finger",color:muted),spacer(),fingerPopup]),
                       stack(.horizontal,[label("Radius",color:muted),sizeSlider]),
@@ -307,6 +312,10 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         contactSlider.isEnabled=available && playMode.usesContact
         calibrateButton?.isEnabled=available && playMode.usesReach && !demo && !studio.isPlaying
         editButton.isEnabled=available && playMode.usesPads
+        demoButton.isEnabled=available && !playMode.usesFaceGame
+        adaptiveButton.isEnabled=available && playMode.usesReach && !demo
+        source.faceEnabled=playMode.usesFaceGame || (playMode.usesReach && adaptiveButton.state == .on && !demo)
+        source.fastFace=playMode.usesFaceGame
         if !playMode.usesContact {motionLabel.stringValue=""}
         updateHint()
     }
@@ -315,12 +324,16 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         else if playMode.usesString {
             hint.stringValue=demo ? "Mouse demo: touch the center point, then pull away to stretch or break the string." :
                 "Touch index tips to link. Stretch to lower pitch. Increase Touch if contact is missed."
+        } else if playMode == .mouthCatch {
+            hint.stringValue="Open your mouth to catch the bubble. Move your head or bounce it with an index finger."
+        } else if playMode == .blinkLaser {
+            hint.stringValue="Tilt your head to aim the eye guides. Blink or wink to shoot and pop the bubble."
         } else if playMode == .bubble {
             hint.stringValue=demo ? "Mouse demo: move the pointer through the bubble to bounce it." :
                 "Bounce the soap bubble with either moving index finger. It reflects from the video edges."
         } else if playMode == .frame {
             hint.stringValue=demo ? "Mouse demo: hover at center, then pull to stretch the four-edge instrument." :
-                "Touch both index fingertips AND both thumb tips, then stretch. Each side plays its own oscillator."
+                "Touch both index fingertips AND both thumb tips, then stretch. Each side has its own oscillator and stereo position."
         } else {hint.stringValue="Move a fingertip across a ring to trigger its sound."}
     }
     func resetString() {
@@ -329,7 +342,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         bubble.clearFingers()
         if playMode.usesString {motionLabel.stringValue="TOUCH TO LINK"}
         else if playMode == .frame {motionLabel.stringValue="TOUCH INDEX + THUMB"}
-        else if playMode == .bubble {motionLabel.stringValue="BOUNCE"}
+        else if playMode.usesBubble {motionLabel.stringValue=playMode.usesFaceGame ? "SHOW FACE":"BOUNCE"}
         else {motionLabel.stringValue=""}
     }
     func syncReach() {
@@ -339,15 +352,17 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     @objc func modeChanged() {
         guard !studio.locked,let mode=PlayMode(rawValue:modePopup.indexOfSelectedItem) else{return}
         playMode=mode;stage.mode=mode;calibrationDeadline=nil
+        if mode.usesFaceGame {demo=false;demoButton.state = .off;stage.demo=false}
+        arcade.reset();stage.arcadeBurst=nil;syncArcade()
         if !mode.usesPads {edit=false;editButton.state = .off;stage.editing=false}
         hitEngine.reset();resetString();mousePrevious=nil;stage.sticks=[];stage.frameBurst=nil
-        bubble.reset(aspect:stage.aspect);stage.bubbleCenter=mode == .bubble ? bubble.center:nil
+        bubble.reset(aspect:stage.aspect);stage.bubbleCenter=mode.usesBubble ? bubble.center:nil
         stage.bubbleFlash=0;lastBubbleSound=0;stage.bubbleVelocity=bubble.velocity
         syncReach();refreshModeControls()
     }
     @objc func toneChanged() {
         guard !studio.locked,let tone=StringTone(rawValue:tonePopup.indexOfSelectedItem) else{return}
-        stringTone=tone;synth.setString(stage.link?.frequency,tone:tone)
+        stringTone=tone;synth.setString(stage.link?.frequency,tone:tone,pan:stage.link.map{StereoPosition.pan(($0.a.x+$0.b.x)/2)} ?? 0)
     }
     @objc func reachChanged() {
         guard !studio.locked,playMode.usesReach else{return}
@@ -360,41 +375,77 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         guard !studio.locked else{return}
         let value=contactSlider.doubleValue
         stringGesture.tolerance=value;frameGesture.tolerance=value;bubble.tolerance=value
-        stage.contactTolerance=value;contactLabel.stringValue=String(format:"%.0f%%",value*100)
+        stage.contactTolerance=value*currentScale(time:CACurrentMediaTime());contactLabel.stringValue=String(format:"%.0f%%",value*100)
         resetString()
     }
     @objc func calibrateReach() {
         guard playMode.usesReach,!demo,!studio.locked,!studio.isPlaying else{return}
-        resetString();calibrationDeadline=CACurrentMediaTime()+3
+        perspective.reset();resetString();calibrationDeadline=CACurrentMediaTime()+3
         hint.stringValue="Hold both indexes 15 cm apart at the intended playing depth."
     }
     @objc func toggleSkeleton() {
         source.poseEnabled=skeletonButton.state == .on
         stage.pose=nil;stage.handBones=[];lastPose=0
     }
+    @objc func toggleAdaptive(){
+        guard !studio.locked else{return}
+        perspective.reset();resetString();refreshModeControls()
+    }
+    func currentScale(time:Double)->Double {
+        guard playMode.usesReach,adaptiveButton.state == .on,!demo else{return 1}
+        return perspective.update(time:time)
+    }
+    func syncArcade(){
+        stage.arcadePose=arcade.pose;stage.mouthOpen=arcade.mouthOpen
+        stage.eyePreview=arcade.preview;stage.eyeShots=arcade.shots;stage.arcadeScore=arcade.score
+    }
+    func receivePose(_ pose:MotionPose,time:Double){
+        if playMode.usesReach && adaptiveButton.state == .on {perspective.observeFace(pose.faceScale,time:time)}
+        var display=mirror ? pose.mirrored():pose
+        if source.poseEnabled {
+            if !display.bodyUpdated {display.body=stage.pose?.body ?? []}
+            stage.pose=display;lastPose=time
+        }
+        guard playMode.usesFaceGame,!studio.isPlaying,!studio.locked else{return}
+        let (shots,popped)=arcade.observe(display,aspect:stage.aspect,time:time,bubble:bubble.center,radius:bubble.radius,laser:playMode == .blinkLaser)
+        if shots>0{synth.trigger(.zap,velocity:0.30)}
+        if popped {popBubble(time:CACurrentMediaTime())}
+        syncArcade()
+    }
+    func popBubble(time:Double){
+        let center=bubble.center
+        stage.arcadeBurst=(center,time)
+        let (position,velocity)=FaceArcade.respawn(awayFrom:center)
+        bubble.reset(aspect:stage.aspect,position:position,velocity:velocity)
+        stage.bubbleCenter=bubble.center;stage.bubbleVelocity=bubble.velocity
+        synth.trigger(.bell,velocity:0.80);lastBubbleSound=time
+    }
     func updateMotion(_ sticks:[Stick],time:Double) {
         guard !edit,!studio.isPlaying,!studio.locked else{return}
         guard calibrationDeadline==nil else{return}
+        let scale=currentScale(time:time)
+        stage.contactTolerance=contactSlider.doubleValue*scale
+        let depth=playMode.usesReach && adaptiveButton.state == .on && !demo ? String(format:" · %.2f× %@",scale,perspective.source):""
         if playMode.usesString {
-            let link=stringGesture.update(sticks,aspect:stage.aspect,time:time)
-            stage.link=link;synth.setString(link?.frequency,tone:stringTone)
-            if let link=link {motionLabel.stringValue=String(format:"LINKED · %.0f HZ",link.frequency)}
+            let link=stringGesture.update(sticks,aspect:stage.aspect,time:time,scale:scale)
+            stage.link=link;synth.setString(link?.frequency,tone:stringTone,pan:link.map{StereoPosition.pan(($0.a.x+$0.b.x)/2)} ?? 0)
+            if let link=link {motionLabel.stringValue=String(format:"LINKED · %.0f HZ",link.frequency)+depth}
             else {
                 let distance=StringGesture.distance(sticks,aspect:stage.aspect)
-                motionLabel.stringValue=distance.map{String(format:"GAP %.1f%% · TOUCH TO LINK",$0*100)} ?? "TOUCH TO LINK"
+                motionLabel.stringValue=(distance.map{String(format:"GAP %.1f%% · TOUCH TO LINK",$0*100/scale)} ?? "TOUCH TO LINK")+depth
             }
         } else if playMode == .frame {
             let previous=stage.frameLink
-            let link=frameGesture.update(sticks,aspect:stage.aspect,time:time)
-            stage.frameLink=link;synth.setFrame(link?.frequencies)
+            let link=frameGesture.update(sticks,aspect:stage.aspect,time:time,scale:scale)
+            stage.frameLink=link;synth.setFrame(link?.frequencies,pans:link?.pans)
             if frameGesture.popped,let previous=previous {
                 stage.frameBurst=(previous,CACurrentMediaTime())
                 synth.trigger(.zap,velocity:0.45)
             }
-            if let link=link {motionLabel.stringValue=String(format:"4 OSC · SPAN %.0f%%",link.span*100)}
+            if let link=link {motionLabel.stringValue=String(format:"4 OSC · SPAN %.0f%%",link.span*100)+depth}
             else if let burst=stage.frameBurst,CACurrentMediaTime()-burst.1<0.45{motionLabel.stringValue="POP"}
-            else{motionLabel.stringValue="TOUCH INDEX + THUMB"}
-        } else if playMode == .bubble {
+            else{motionLabel.stringValue="TOUCH INDEX + THUMB"+depth}
+        } else if playMode.usesBubble {
             bubble.updateFingers(sticks,aspect:stage.aspect,time:time)
         }
     }
@@ -408,7 +459,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     @objc func refreshDevicesAction() { guard !studio.locked else{return};clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
     func clearSource() {
         renderer.setImage(nil);stage.hasVideo=false;stage.aspect=renderer.aspect;rawSticks=[];stage.sticks=[];lastTracking=0;hitEngine.reset()
-        stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;resetString();bubble.reset(aspect:stage.aspect);stage.frameBurst=nil
+        stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;resetString();perspective.reset();arcade.reset();stage.arcadeBurst=nil;syncArcade();bubble.reset(aspect:stage.aspect);stage.frameBurst=nil
     }
     @objc func sourceChanged() {
         guard !studio.locked else{return}
@@ -425,7 +476,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         mirror=value;mirrorButton.state=value ? .on : .off
         renderer.mirrored=value;renderer.view.needsDisplay=true
         hitEngine.reset();stage.sticks=[];rawSticks=[];stage.pose=nil;stage.handBones=[];lastPose=0
-        calibrationDeadline=nil;resetString();bubble.reset(aspect:stage.aspect);stage.frameBurst=nil
+        calibrationDeadline=nil;resetString();arcade.clearTracking();syncArcade();bubble.reset(aspect:stage.aspect);stage.frameBurst=nil
     }
     @objc func toggleMirror() { guard !studio.locked else{return};setMirror(mirrorButton.state == .on) }
     @objc func toggleEdit() {
@@ -435,13 +486,14 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     }
     @objc func toggleDemo() {
         guard !studio.locked else{return}
-        demo=demoButton.state == .on;stage.demo=demo;stage.sticks=[];mousePrevious=nil;hitEngine.reset()
-        stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;resetString();refreshModeControls()
+        demo=demoButton.state == .on && !playMode.usesFaceGame;stage.demo=demo;stage.sticks=[];mousePrevious=nil;hitEngine.reset()
+        stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;perspective.reset();resetString();refreshModeControls()
     }
-    func receive(_ sticks:[Stick],bones:[[Point]],time:Double) {
+    func receive(_ sticks:[Stick],bones:[[Point]],palmScale:Double?,time:Double) {
         guard CACurrentMediaTime()-time<0.45 else{return}
         rawSticks=sticks;lastTracking=time
         if demo { return }
+        if playMode.usesReach && adaptiveButton.state == .on {perspective.observeHand(palmScale,time:time)}
         let display=sticks.map { s -> Stick in
             if !mirror { return s }
             return Stick(id:s.id,tip:Point(x:1-s.tip.x,y:s.tip.y),base:Point(x:1-s.base.x,y:s.base.y))
@@ -504,21 +556,29 @@ final class AirPunch: NSObject, NSApplicationDelegate {
                 if lastTracking>0 && now-lastTracking<0.3,
                    let d=StringGesture.distance(rawSticks,aspect:stage.aspect),d>=0.025 {
                     let multiplier=playMode == .frame ? 50.0/15.0:2.5
-                    let requested=d*multiplier
+                    let requested=d*multiplier/currentScale(time:now)
                     let value=max(reachSlider.minValue,min(reachSlider.maxValue,requested))
                     if playMode == .frame {frameGesture.reach=value}
                     else {stringGesture.reach=value}
                     syncReach();resetString()
                     let target=playMode == .frame ? "50 cm":"37.5 cm"
                     hint.stringValue=abs(value-requested)>0.001 ? "Calibration clamped to slider range. Adjust reach manually." :
-                        "Calibrated approximate "+target+" break distance at this playing depth."
+                        "Calibrated approximate "+target+" break distance. Adaptive depth compensates for apparent size changes."
                 } else {resetString();hint.stringValue="Calibration failed: show both index fingertips, held 15 cm apart."}
             }
         }
         let dt=lastMotionTick>0 ? now-lastMotionTick:1.0/30
         lastMotionTick=now
-        if playMode == .bubble && (source.isActive || demo) && !studio.isPlaying && !studio.locked {
+        if playMode.usesFaceGame {
+            arcade.expire(time:now);syncArcade()
+            if let burst=stage.arcadeBurst,now-burst.1>0.45{stage.arcadeBurst=nil}
+        }
+        if playMode.usesBubble && (source.isActive || demo) && !studio.isPlaying && !studio.locked {
+            let oldCenter=bubble.center
             let bounces=bubble.step(dt:dt,aspect:stage.aspect,time:now,holdSamples:demo)
+            if playMode == .mouthCatch,arcade.catchBubble(from:oldCenter,to:bubble.center,radius:bubble.radius,aspect:stage.aspect,time:now) {
+                popBubble(time:now);syncArcade()
+            }
             stage.bubbleCenter=bubble.center;stage.bubbleVelocity=bubble.velocity;stage.bubbleRadius=bubble.radius
             if !bounces.isEmpty {
                 stage.bubbleFlash=now
@@ -528,7 +588,9 @@ final class AirPunch: NSObject, NSApplicationDelegate {
                     lastBubbleSound=now
                 }
             }
-            motionLabel.stringValue=String(format:"BUBBLE · %.2f / S",bubble.velocity.length)
+            if playMode == .mouthCatch {motionLabel.stringValue=arcade.pose==nil ? "SHOW FACE":(arcade.mouthOpen ? "MOUTH OPEN · CATCH":"OPEN MOUTH")}
+            else if playMode == .blinkLaser {motionLabel.stringValue=arcade.preview.isEmpty ? "SHOW BOTH EYES":"BLINK OR WINK TO FIRE"}
+            else {motionLabel.stringValue=String(format:"BUBBLE · %.2f / S",bubble.velocity.length)}
         }
         synth.tickString()
         if stage.link != nil || stage.frameLink != nil {stage.needsDisplay=true}
@@ -582,7 +644,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         if let p=pads.first(where:{$0.id==selected}){strike([Hit(pad:p.id,velocity:0.8,time:CACurrentMediaTime())])}
     }
     @objc func volumeChanged(){synth.volume=volumeSlider.floatValue}
-    @objc func resetStats() {counts=[:];levels=[:];history=[];hitCount=0;started=CACurrentMediaTime();stage.flashes=[:];historyLabel.stringValue="No hits yet";refreshTelemetry()}
+    @objc func resetStats() {arcade.reset();stage.arcadeBurst=nil;syncArcade();counts=[:];levels=[:];history=[];hitCount=0;started=CACurrentMediaTime();stage.flashes=[:];historyLabel.stringValue="No hits yet";refreshTelemetry()}
     func refreshTelemetry() {
         countLabel.stringValue=String(format:"%04d",hitCount)
         for v in padList.arrangedSubviews {padList.removeArrangedSubview(v);v.removeFromSuperview()}

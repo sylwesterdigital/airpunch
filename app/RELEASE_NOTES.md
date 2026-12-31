@@ -1,3 +1,12 @@
+# AirPunch 0.2.6 — Spatial Motion & Face Arcade
+
+- Independent, smoothly controlled stereo pan for each Air Frame oscillator according to its edge midpoint, and midpoint stereo for Air String. Pan readouts on the frame.
+- Adaptive depth estimates relative projection from palm geometry and inter-eye distance; compensates reach, fingertip contact tolerance and pitch. Calibrate at 15 cm for approximate physical reach. Optional fixed projection; no true 3D measurement on a standard webcam.
+- Bubble Mouth Catch: opening the mouth enables a landmark collision target; catch, score, burst and respawn.
+- Bubble Blink Laser: eye guides follow 2D head orientation. Blink/wink to fire individual rays, pop and score on intersection. Reopening re-arms each eye; held closures do not fire repeatedly.
+- Face-only tracking accelerates during face games and does not require enabling the skeleton overlay. Temporary loss disables face interactions. Existing index-finger bubble physics and procedural audio remain.
+- Native smoke checks added for stereo geometry, compensated reach, blink edges, laser hits and mouth catches. Real camera, audio and macOS build acceptance still required. Non-Pads modes remain live-only; watcher 1.2.0, Sparkle, signing and Studio data schema unchanged.
+
 # AirPunch 0.2.5 — Motion Playground
 
 - Addresses the missed fingertip contact shown in the user's v0.2.4 screenshot: distal-bone contact extension, visibly padded colliders and adjustable Touch sensitivity; swept index contact and short dropout grace.

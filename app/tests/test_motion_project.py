@@ -62,7 +62,7 @@ class MotionProjectTests(unittest.TestCase):
         self.assertIn(".thumbTip,.thumbIP,.thumbMP",video)
         self.assertIn("contactSlider.action=#selector(contactChanged)",main)
         self.assertIn("bubble.step(dt:dt",main)
-        self.assertIn("synth.setFrame(link?.frequencies)",main)
+        self.assertIn("synth.setFrame(link?.frequencies,pans:link?.pans)",main)
         self.assertIn("frame.frequencies[i]",stage)
         self.assertIn("FingerContact.disk(stick",stage)
         self.assertIn("frameVoices=(0..<4).map",synth)
@@ -70,5 +70,22 @@ class MotionProjectTests(unittest.TestCase):
         self.assertIn("Moving index adds directional impulse",native)
         self.assertIn("Overextended frame pops",native)
         self.assertIn("Screenshot-sized gap",native)
+
+    def test_spatial_and_face_modes_wired(self):
+        source=APP/"AirPunch/Sources"
+        sources={p.stem:p.read_text() for p in source.glob("*.swift")}
+        for token in ("class PerspectiveScale", "class FaceArcade", "struct BlinkGate", "var pans:[Double]", "let effectiveReach=reach*factor", "func catchBubble", "static func aim"):
+            self.assertIn(token,sources["Motion"])
+        for token in ("palmSizes.append", "faceEnabled", "fastFace", "includeBody:includeBody"):
+            self.assertIn(token,sources["VideoSource"])
+        for token in ("landmarks.leftEye", "landmarks.rightEye", "landmarks.innerLips", "result.faceScale"):
+            self.assertIn(token,sources["PoseDetector"])
+        for token in ("arcade.catchBubble", "arcade.observe", "perspective.observeHand", "perspective.observeFace", "synth.setFrame(link?.frequencies,pans:link?.pans)", "scale:scale", "popBubble(time:"):
+            self.assertIn(token,sources["main"])
+        for token in ("spatialMixer.pan", "channels:2", "frameVoices[i].set"):
+            self.assertIn(token,sources["Synth"])
+        for token in ("eyePreview", "eyeShots", "arcadeScore", "frame.pans[i]"):
+            self.assertIn(token,sources["Stage"])
+        self.assertIn("try spatialAndFaceChecks()",sources["NativeSmokeTest"])
 
 if __name__=="__main__":unittest.main()

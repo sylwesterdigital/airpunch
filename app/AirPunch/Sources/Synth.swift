@@ -6,17 +6,22 @@ import Foundation
 private final class SustainedOscillator {
     let player=AVAudioPlayerNode()
     let rate=AVAudioUnitVarispeed()
+    let spatialMixer=AVAudioMixerNode()
+    private var desiredPan:Float=0
     private var active:StringTone?
     private var target:StringTone = .sine
     private var hz:Double?
     private var gain:Float=0
     func attach(to engine:AVAudioEngine,format:AVAudioFormat){
-        engine.attach(player);engine.attach(rate)
+        engine.attach(player);engine.attach(rate);engine.attach(spatialMixer)
         engine.connect(player,to:rate,format:format)
-        engine.connect(rate,to:engine.mainMixerNode,format:format)
+        engine.connect(rate,to:spatialMixer,format:format)
+        let stereo=AVAudioFormat(standardFormatWithSampleRate:format.sampleRate,channels:2)!
+        engine.connect(spatialMixer,to:engine.mainMixerNode,format:stereo)
         player.volume=0
     }
-    func set(_ value:Double?,tone:StringTone){
+    func set(_ value:Double?,tone:StringTone,pan:Double=0){
+        desiredPan=Float(pan.isFinite ? max(-1,min(1,pan)):0)
         if let value=value,value.isFinite{hz=max(55,min(440,value))}else{hz=nil}
         target=tone
     }
@@ -25,12 +30,13 @@ private final class SustainedOscillator {
         if wanted,let hz=hz{
             if active==nil {
                 guard let buffer=buffers[target] else{return}
-                player.volume=0;rate.rate=Float(hz/110)
+                player.volume=0;rate.rate=Float(hz/110);spatialMixer.pan=desiredPan
                 player.scheduleBuffer(buffer,at:nil,options:.loops,completionHandler:nil)
                 player.play();active=target
             }
             let desired=Float(hz/110)
             rate.rate += (desired-rate.rate)*0.55
+            spatialMixer.pan += (desiredPan-spatialMixer.pan)*0.40
             gain=min(level,gain+level*0.5)
         }else{gain=max(0,gain-level*0.5)}
         player.volume=gain
@@ -64,11 +70,12 @@ final class Synth {
         for voice in frameVoices{voice.attach(to:engine,format:format)}
         engine.mainMixerNode.outputVolume = volume
     }
-    func setString(_ hz:Double?,tone:StringTone){stringVoice.set(hz,tone:tone)}
-    func setFrame(_ frequencies:[Double]?){
+    func setString(_ hz:Double?,tone:StringTone,pan:Double=0){stringVoice.set(hz,tone:tone,pan:pan)}
+    func setFrame(_ frequencies:[Double]?,pans:[Double]?=nil){
         for i in 0..<4 {
             let hz:Double?=frequencies.flatMap{$0.count==4 ? $0[i]:nil}
-            frameVoices[i].set(hz,tone:Self.frameTones[i])
+            let pan:Double=pans.flatMap{$0.count==4 ? $0[i]:nil} ?? 0
+            frameVoices[i].set(hz,tone:Self.frameTones[i],pan:pan)
         }
     }
     func tickString(){

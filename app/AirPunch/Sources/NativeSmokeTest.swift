@@ -56,7 +56,7 @@ func runSelfTest() throws {
         throw CheckFailure(message:"Native Dock icon is missing or unreadable")
     }
     try sessionChecks()
-    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers and Dock icon checks passed")
+    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, and Dock icon checks passed")
 }
 
 
@@ -154,6 +154,7 @@ private func motionChecks(format:AVAudioFormat) throws {
     gesture.reach=0.20
     try check(gesture.link==nil,"Recalibration releases link")
     try physicsChecks()
+    try spatialAndFaceChecks()
     for tone in StringTone.allCases {
         let b=Synth.makeString(tone,format:format)
         let samples=b.floatChannelData![0]
@@ -231,4 +232,69 @@ private func physicsChecks() throws {
         try check(bubble.position.x>=bubble.radius && bubble.position.x<=2-bubble.radius &&
             bubble.position.y>=bubble.radius && bubble.position.y<=1-bubble.radius,"Bubble remains within aspect-correct video bounds")
     }
+}
+
+private func spatialAndFaceChecks() throws {
+    let vertices=[Point(x:0.2,y:0.3),Point(x:0.8,y:0.3),Point(x:0.8,y:0.7),Point(x:0.2,y:0.7)]
+    let link=FrameLink(vertices:vertices,frequencies:[110,150,220,330],span:0.72)
+    try check(abs(link.pans[0])<1e-9 && link.pans[1]>0.59 && abs(link.pans[2])<1e-9 && link.pans[3] < -0.59,"Four edge midpoints pan independently")
+    let mirror=FrameLink(vertices:vertices.map{Point(x:1-$0.x,y:$0.y)},frequencies:link.frequencies,span:link.span)
+    try check(zip(link.pans,mirror.pans).allSatisfy{abs($0.0+$0.1)<1e-9},"Mirror reverses stereo positions")
+    let scale=PerspectiveScale()
+    scale.observeHand(0.10,time:1);scale.observeFace(0.12,time:1)
+    try check(abs(scale.update(time:1)-1)<1e-9,"Reference depth is one")
+    scale.observeHand(0.20,time:2);scale.observeFace(0.24,time:2)
+    try check(abs(scale.update(time:2)-2)<1e-6,"Doubling projected palm and face size doubles reach")
+    scale.observeFace(0.24,time:2.4)
+    try check(abs(scale.update(time:2.4)-2)<1e-6 && scale.source=="FACE","Face fallback preserves reference")
+    try check(abs(scale.update(time:3.1)-2)<1e-6 && scale.source=="HOLD","Dropout holds last scale")
+    scale.reset()
+    try check(scale.factor==1,"Reset forgets calibration")
+    let string=StringGesture();string.reach=0.25
+    func pair(_ a:Double,_ b:Double)->[Stick] {
+        [Stick(id:StickID(hand:1,finger:.index),tip:Point(x:a,y:0.5),base:Point(x:a,y:0.55)),
+         Stick(id:StickID(hand:2,finger:.index),tip:Point(x:b,y:0.5),base:Point(x:b,y:0.55))]
+    }
+    try check(string.update(pair(0.49,0.51),aspect:1,time:1,scale:1) != nil,"Touch at reference scale")
+    try check(string.update(pair(0.30,0.70),aspect:1,time:1.05,scale:2) != nil,"Closer camera must not pop an unchanged string")
+    try check(string.update(pair(0.30,0.70),aspect:1,time:1.10,scale:1)==nil,"Physical extension beyond reach still breaks")
+    let frame=FrameGesture();frame.reach=0.50
+    func corners(_ a:Double,_ b:Double,_ top:Double,_ bottom:Double)->[Stick] {
+        let samples:[(Int,Finger,Double,Double)]=[(1,.index,a,top),(2,.index,b,top),(2,.thumb,b,bottom),(1,.thumb,a,bottom)]
+        return samples.map{(hand,finger,x,y) in Stick(id:StickID(hand:hand,finger:finger),tip:Point(x:x,y:y),base:Point(x:x,y:y+0.025))}
+    }
+    try check(frame.update(corners(0.48,0.52,0.40,0.60),aspect:1,time:1,scale:1) != nil,"Frame latches at reference")
+    try check(frame.update(corners(0.17,0.83,0.28,0.72),aspect:1,time:1.1,scale:2) != nil,"Adaptive frame keeps physical span")
+    try check(frame.update(corners(0.17,0.83,0.28,0.72),aspect:1,time:1.2,scale:1)==nil && frame.popped,"Uncompensated large span pops")
+    var blink=BlinkGate()
+    try check(!blink.observe(0.08,time:1),"Initially closed eye cannot shoot")
+    try check(!blink.observe(0.30,time:1.1),"Opening arms")
+    try check(blink.observe(0.08,time:1.2),"Closing fires once")
+    try check(!blink.observe(0.08,time:1.3),"Held blink must not repeat")
+    try check(!blink.observe(0.30,time:1.45) && blink.observe(0.08,time:1.46),"Reopened eye can shoot again")
+    let arcade=FaceArcade()
+    var pose=MotionPose()
+    pose.leftEyeCenter=Point(x:0.4,y:0.4);pose.rightEyeCenter=Point(x:0.6,y:0.4);pose.noseCenter=Point(x:0.5,y:0.5)
+    pose.leftEye=0.30;pose.rightEye=0.30
+    pose.mouthCenter=Point(x:0.5,y:0.6);pose.mouthRadiusX=0.05;pose.mouthRadiusY=0.02;pose.mouth=0.08
+    let target=Point(x:0.4,y:0.2)
+    _=arcade.observe(pose,aspect:1,time:2,bubble:target,radius:0.055,laser:true)
+    try check(arcade.preview.count==2,"Both eye aim guides are available")
+    pose.leftEye=0.08
+    let shot=arcade.observe(pose,aspect:1,time:2.05,bubble:target,radius:0.055,laser:true)
+    try check(shot.0==1 && shot.1 && arcade.score==1 && arcade.shots.last?.hit==true,"Wink ray hits the bubble exactly once")
+    let held=arcade.observe(pose,aspect:1,time:2.08,bubble:target,radius:0.055,laser:true)
+    try check(held.0==0 && arcade.score==1,"Held eye cannot score again")
+    arcade.reset()
+    _=arcade.observe(pose,aspect:1,time:3,bubble:nil,radius:0.055,laser:false)
+    let above=Point(x:0.5,y:0.48),below=Point(x:0.5,y:0.72)
+    try check(!arcade.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:3.01),"Closed mouth cannot catch")
+    pose.mouth=0.28
+    _=arcade.observe(pose,aspect:1,time:3.1,bubble:nil,radius:0.055,laser:false)
+    try check(arcade.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:3.11) && arcade.score==1,"Open mouth catches a swept bubble")
+    try check(!arcade.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:3.12),"Catch cooldown prevents duplicate score")
+    arcade.expire(time:3.5)
+    try check(!arcade.mouthOpen && !arcade.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:3.6),"Stale face cannot catch")
+    let reflected=pose.mirrored()
+    try check(abs((reflected.leftEyeCenter?.x ?? 0)-0.6)<1e-9 && reflected.leftEye==pose.leftEye,"Mirrored aim preserves anatomical eye state")
 }

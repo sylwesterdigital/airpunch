@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 enum PlayMode: Int, CaseIterable {
-    case pads, string, hybrid, bubble, frame
+    case pads, string, hybrid, bubble, frame, mouthCatch, blinkLaser
     var title: String {
         switch self {
         case .pads:return "Pads"
@@ -10,12 +10,16 @@ enum PlayMode: Int, CaseIterable {
         case .hybrid:return "Hybrid"
         case .bubble:return "Soap Bubble"
         case .frame:return "Air Frame"
+        case .mouthCatch:return "Bubble Mouth Catch"
+        case .blinkLaser:return "Bubble Blink Laser"
         }
     }
     var usesPads: Bool { self == .pads || self == .hybrid }
     var usesString: Bool { self == .string || self == .hybrid }
     var usesReach: Bool { usesString || self == .frame }
-    var usesContact: Bool { usesReach || self == .bubble }
+    var usesContact: Bool { usesReach || usesBubble }
+    var usesBubble:Bool { self == .bubble || self == .mouthCatch || self == .blinkLaser }
+    var usesFaceGame:Bool { self == .mouthCatch || self == .blinkLaser }
 }
 enum StringTone: Int, CaseIterable {
     case sine, fm, bass, triangle
@@ -116,7 +120,7 @@ final class StringGesture {
         guard tips.count==2,aspect.isFinite,aspect>0 else{return nil}
         return tips[0].tip.distance(to:tips[1].tip,aspect:aspect)
     }
-    func update(_ sticks:[Stick],aspect:Double,time:Double=0)->StringLink? {
+    func update(_ sticks:[Stick],aspect:Double,time:Double=0,scale:Double=1)->StringLink? {
         let tips=Self.indexes(sticks)
         guard aspect.isFinite,aspect>0,reach.isFinite,reach>0.01 else{reset();return nil}
         guard tips.count==2 else {
@@ -125,22 +129,24 @@ final class StringGesture {
             reset();return nil
         }
         let ids=tips.map{$0.id}
-        let disks=tips.map{FingerContact.disk($0,aspect:aspect,tolerance:tolerance)}
+        let factor=PerspectiveScale.bounded(scale)
+        let effectiveReach=reach*factor
+        let disks=tips.map{FingerContact.disk($0,aspect:aspect,tolerance:tolerance*factor)}
         let d=(disks[0].center-disks[1].center).length
         let touching=FingerContact.touching(disks[0],disks[1])
         let swept=previous.count==2 && previousIDs==ids && time>previousTime && time-previousTime<=0.20 &&
             FingerContact.swept(previous[0],previous[1],disks[0],disks[1])
         previous=disks;previousIDs=ids;previousTime=time
         if !pair.isEmpty && ids != pair {reset();return nil}
-        if d>reach {reset();return nil}
+        if d>effectiveReach {reset();return nil}
         if pair.isEmpty {
             guard touching || swept else{return nil}
             pair=ids
         }
         lastGood=time
-        let frequency=FingerContact.pitch(distance:d,contact:disks[0].radius+disks[1].radius,reach:reach)
+        let frequency=FingerContact.pitch(distance:d,contact:disks[0].radius+disks[1].radius,reach:effectiveReach)
         let state=StringLink(a:disks[0].center.point(aspect:aspect),b:disks[1].center.point(aspect:aspect),
-                             distance:d,frequency:frequency)
+                             distance:d/factor,frequency:frequency)
         link=state
         return state
     }
@@ -149,6 +155,13 @@ struct FrameLink {
     let vertices:[Point]
     let frequencies:[Double] // top, right, bottom, left
     let span:Double
+    var pans:[Double] {
+        guard vertices.count==4 else{return [0,0,0,0]}
+        return (0..<4).map { i in
+            let midpoint=(vertices[i].x+vertices[(i+1)%4].x)/2
+            return StereoPosition.pan(midpoint)
+        }
+    }
 }
 final class FrameGesture {
     private var ids:[StickID]=[]
@@ -165,7 +178,7 @@ final class FrameGesture {
               let b=sticks.first(where:{$0.id.hand==indexes[1].id.hand && $0.id.finger == .thumb}) else{return []}
         return [indexes[0],indexes[1],b,a]
     }
-    func update(_ sticks:[Stick],aspect:Double,time:Double=0)->FrameLink? {
+    func update(_ sticks:[Stick],aspect:Double,time:Double=0,scale:Double=1)->FrameLink? {
         popped=false
         var corners=Self.corners(sticks)
         guard aspect.isFinite,aspect>0,reach.isFinite,reach>0.01 else{reset();return nil}
@@ -185,11 +198,13 @@ final class FrameGesture {
             corners=ordered
         }
         let currentIDs=corners.map{$0.id}
-        let disks=corners.map{FingerContact.disk($0,aspect:aspect,tolerance:tolerance)}
+        let factor=PerspectiveScale.bounded(scale)
+        let effectiveReach=reach*factor
+        let disks=corners.map{FingerContact.disk($0,aspect:aspect,tolerance:tolerance*factor)}
         let positions=disks.map{$0.center}
         var span=0.0
         for i in 0..<4 {for j in (i+1)..<4 {span=max(span,(positions[i]-positions[j]).length)}}
-        if span>reach {
+        if span>effectiveReach {
             let wasLinked=link != nil
             reset();popped=wasLinked;return nil
         }
@@ -202,9 +217,9 @@ final class FrameGesture {
         for i in 0..<4 {
             let j=(i+1)%4
             let d=(positions[i]-positions[j]).length
-            frequencies.append(FingerContact.pitch(distance:d,contact:disks[i].radius+disks[j].radius,reach:reach))
+            frequencies.append(FingerContact.pitch(distance:d,contact:disks[i].radius+disks[j].radius,reach:effectiveReach))
         }
-        let state=FrameLink(vertices:positions.map{$0.point(aspect:aspect)},frequencies:frequencies,span:span)
+        let state=FrameLink(vertices:positions.map{$0.point(aspect:aspect)},frequencies:frequencies,span:span/factor)
         link=state;return state
     }
 }
@@ -311,6 +326,14 @@ struct MotionPose {
     var leftEye: Double?
     var rightEye: Double?
     var mouth: Double?
+    var leftEyeCenter:Point?
+    var rightEyeCenter:Point?
+    var noseCenter:Point?
+    var mouthCenter:Point?
+    var mouthRadiusX:Double=0
+    var mouthRadiusY:Double=0
+    var faceScale:Double?
+    var bodyUpdated=false
     var summary: String {
         func eye(_ value:Double?) -> String {
             guard let value=value else{return "—"}
@@ -325,6 +348,173 @@ struct MotionPose {
             paths.map{$0.map{Point(x:1-$0.x,y:$0.y)}}
         }
         result.body=flip(body);result.face=flip(face)
+        func flipPoint(_ p:Point?)->Point? {p.map{Point(x:1-$0.x,y:$0.y)}}
+        result.leftEyeCenter=flipPoint(leftEyeCenter);result.rightEyeCenter=flipPoint(rightEyeCenter)
+        result.noseCenter=flipPoint(noseCenter);result.mouthCenter=flipPoint(mouthCenter)
         return result
+    }
+}
+
+enum StereoPosition {
+    static func pan(_ x:Double)->Double {x.isFinite ? max(-1,min(1,2*x-1)):0}
+}
+
+/// Relative projection estimate, not a depth sensor. A palm reference is
+/// preferred; a face reference is learned at the same relative scale and used
+/// if hands are briefly unavailable. Do not change the reference as users move.
+final class PerspectiveScale {
+    private var handReference:Double?
+    private var faceReference:Double?
+    private var hand:Double?
+    private var face:Double?
+    private var handTime = -Double.infinity
+    private var faceTime = -Double.infinity
+    private(set) var factor=1.0
+    private(set) var source="WAIT"
+    static func bounded(_ value:Double)->Double {value.isFinite ? max(0.40,min(3.5,value)):1}
+    func reset(){
+        handReference=nil;faceReference=nil;hand=nil;face=nil
+        handTime = -Double.infinity;faceTime = -Double.infinity;factor=1;source="WAIT"
+    }
+    func observeHand(_ size:Double?,time:Double){
+        guard let size=size,size.isFinite,size>0.015,size<1.8 else{return}
+        if handReference==nil {handReference=size/factor}
+        hand=size;handTime=time
+    }
+    func observeFace(_ size:Double?,time:Double){
+        guard let size=size,size.isFinite,size>0.015,size<1.8 else{return}
+        if faceReference==nil {faceReference=size/factor}
+        face=size;faceTime=time
+    }
+    @discardableResult func update(time:Double)->Double {
+        var h:Double?=nil,f:Double?=nil
+        if time-handTime<=0.28,let current=hand,let reference=handReference {h=Self.bounded(current/reference)}
+        if time-faceTime<=0.45,let current=face,let reference=faceReference {f=Self.bounded(current/reference)}
+        let target:Double
+        if let h=h {
+            if let f=f,abs(h-f)/max(h,f)<0.23 {target=h*0.84+f*0.16;source="HAND+FACE"}
+            else{target=h;source="HAND"}
+        }else if let f=f {target=f;source="FACE"}
+        else {source=handReference==nil && faceReference==nil ? "WAIT":"HOLD";return factor}
+        // Faster expansion protects an existing string when approaching the
+        // camera. Slow downward response reduces false pops from foreshortening.
+        factor += (target-factor)*(target>factor ? 1.0:0.40)
+        factor=Self.bounded(factor)
+        return factor
+    }
+}
+
+struct EyeBeam {
+    let start:Point
+    var end:Point
+    var hit=false
+    var time:Double=0
+}
+/// Blink on the open-to-closed edge, not on every closed frame. Each eye
+/// learns a comfortable open aperture; disappearance clears the armed state.
+struct BlinkGate {
+    private var baseline:Double?
+    private var armed=false
+    private var lastShot = -Double.infinity
+    mutating func reset(){baseline=nil;armed=false;lastShot = -Double.infinity}
+    mutating func observe(_ ratio:Double?,time:Double)->Bool {
+        guard let ratio=ratio,ratio.isFinite,ratio>=0,ratio<1 else{armed=false;return false}
+        if baseline==nil {
+            if ratio>=0.16 {baseline=ratio;armed=true}
+            return false
+        }
+        let open=baseline ?? 0.24
+        if ratio>=max(0.14,open*0.76) {
+            baseline=open*0.93+ratio*0.07
+            armed=true;return false
+        }
+        if ratio<=max(0.055,min(0.17,open*0.60)),armed {
+            armed=false
+            if time-lastShot>=0.22 {lastShot=time;return true}
+        }
+        return false
+    }
+}
+
+final class FaceArcade {
+    private var left=BlinkGate(),right=BlinkGate()
+    private(set) var pose:MotionPose?
+    private(set) var mouthOpen=false
+    private(set) var score=0
+    private(set) var preview:[EyeBeam]=[]
+    private(set) var shots:[EyeBeam]=[]
+    private(set) var lastFace = -Double.infinity
+    private var lastScore = -Double.infinity
+    func reset(){clearTracking();score=0;shots=[];lastScore = -Double.infinity}
+    func clearTracking(){pose=nil;mouthOpen=false;preview=[];left.reset();right.reset();lastFace = -Double.infinity}
+    func expire(time:Double){
+        if time-lastFace>0.30{clearTracking()}
+        shots=shots.filter{time-$0.time<0.24}
+    }
+    static func aim(_ pose:MotionPose,aspect:Double)->[EyeBeam] {
+        guard let a=pose.leftEyeCenter,let b=pose.rightEyeCenter,let nose=pose.noseCenter else{return []}
+        let av=MotionVector(a,aspect:aspect),bv=MotionVector(b,aspect:aspect)
+        let mid=(av+bv)*0.5
+        // From nose toward the eye midpoint: a visible head-directed ray.
+        // This is a 2D head/tilt control, not an assertion of eye gaze.
+        let direction=(mid-MotionVector(nose,aspect:aspect)).unit(or:MotionVector(x:0,y:-1))
+        let size=MotionVector.size(aspect)
+        return [a,b].map { p in
+            let v=MotionVector(p,aspect:aspect)
+            var t=4.0*max(size.x,size.y)
+            if direction.x>1e-6{t=min(t,(size.x-v.x)/direction.x)}
+            if direction.x < -1e-6{t=min(t,-v.x/direction.x)}
+            if direction.y>1e-6{t=min(t,(size.y-v.y)/direction.y)}
+            if direction.y < -1e-6{t=min(t,-v.y/direction.y)}
+            return EyeBeam(start:p,end:(v+direction*max(0,t)).point(aspect:aspect))
+        }
+    }
+    /// Returns shot count and whether this bubble was popped. Both eyes may
+    /// shoot, but one frame can score at most one point.
+    func observe(_ pose:MotionPose,aspect:Double,time:Double,bubble:Point?,radius:Double,laser:Bool)->(Int,Bool){
+        guard pose.mouthCenter != nil || (pose.leftEyeCenter != nil && pose.rightEyeCenter != nil) else{clearTracking();return (0,false)}
+        if time-lastFace>0.30{left.reset();right.reset();mouthOpen=false}
+        self.pose=pose;lastFace=time
+        if let value=pose.mouth,pose.mouthCenter != nil {
+            if value>=0.19 {mouthOpen=true}
+            else if value<=0.125 {mouthOpen=false}
+        }else{mouthOpen=false}
+        preview=laser ? Self.aim(pose,aspect:aspect):[]
+        guard laser,preview.count==2 else{left.reset();right.reset();return (0,false)}
+        let fires=[left.observe(pose.leftEye,time:time),right.observe(pose.rightEye,time:time)]
+        var count=0,popped=false
+        for i in 0..<2 where fires[i] {
+            var beam=preview[i];beam.time=time;count+=1
+            if let bubble=bubble,!popped,time-lastScore>0.2 {
+                let origin=MotionVector(beam.start,aspect:aspect)
+                let end=MotionVector(beam.end,aspect:aspect)
+                let delta=end-origin
+                if let t=FingerContact.timeOfImpact(start:origin-MotionVector(bubble,aspect:aspect),delta:delta,radius:radius){
+                    beam.end=(origin+delta*t).point(aspect:aspect);beam.hit=true;popped=true
+                    score+=1;lastScore=time
+                }
+            }
+            shots.append(beam)
+        }
+        shots=Array(shots.suffix(8))
+        return (count,popped)
+    }
+    func catchBubble(from:Point,to:Point,radius:Double,aspect:Double,time:Double)->Bool {
+        guard mouthOpen,time-lastFace<=0.30,time-lastScore>0.35,let pose=pose,let center=pose.mouthCenter,
+              pose.mouthRadiusX>0,pose.mouthRadiusY>0 else{return false}
+        let size=MotionVector.size(aspect)
+        // The mouth contour's projected bounding ellipse is expanded by the
+        // bubble radius. A sweep covers movement between physics ticks.
+        let rx=max(0.004,pose.mouthRadiusX*size.x)+radius
+        let ry=max(0.004,pose.mouthRadiusY*size.y)+radius
+        func relative(_ p:Point)->MotionVector {MotionVector(x:(p.x-center.x)*size.x/rx,y:(p.y-center.y)*size.y/ry)}
+        let a=relative(from),b=relative(to)
+        guard FingerContact.timeOfImpact(start:a,delta:b-a,radius:1) != nil else{return false}
+        lastScore=time;score+=1;return true
+    }
+    static func respawn(awayFrom p:Point)->(Point,MotionVector) {
+        let x=p.x<0.5 ? 0.82:0.18
+        let y=p.y<0.5 ? 0.80:0.20
+        return (Point(x:x,y:y),MotionVector(x:x>0.5 ? -0.40:0.40,y:y>0.5 ? -0.28:0.28))
     }
 }
