@@ -34,17 +34,23 @@ final class PoseDetector {
               let landmarks=observation.landmarks else{return result}
         let box=observation.boundingBox
         func path(_ region:VNFaceLandmarkRegion2D?,closed:Bool)->[Point] {
-            guard let region=region,region.pointCount>1 else{return []}
+            guard let region=region,region.pointCount>0 else{return []}
             var points=region.normalizedPoints.map { p in
                 Point(x:Double(box.minX+p.x*box.width),y:1-Double(box.minY+p.y*box.height))
             }
             if closed,let first=points.first{points.append(first)}
             return points
         }
+        result.faceCenter=Point(x:Double(box.midX),y:1-Double(box.midY))
+        result.faceRadiusX=Double(box.width)/2;result.faceRadiusY=Double(box.height)/2
+        result.yaw=observation.yaw?.doubleValue;result.pitch=observation.pitch?.doubleValue;result.roll=observation.roll?.doubleValue
+        result.faceContour=path(landmarks.faceContour,closed:false)
+        result.leftPupil=path(landmarks.leftPupil,closed:false).first
+        result.rightPupil=path(landmarks.rightPupil,closed:false).first
         let left=path(landmarks.leftEye,closed:true)
         let right=path(landmarks.rightEye,closed:true)
         let inner=path(landmarks.innerLips,closed:true)
-        result.face=[path(landmarks.faceContour,closed:false),left,right,inner,path(landmarks.outerLips,closed:true),
+        result.face=[result.faceContour,left,right,inner,path(landmarks.outerLips,closed:true),
                      path(landmarks.leftEyebrow,closed:false),path(landmarks.rightEyebrow,closed:false),
                      path(landmarks.nose,closed:false),path(landmarks.noseCrest,closed:false)].filter{$0.count>1}
         let aspect=Double(CVPixelBufferGetWidth(buffer))/max(1,Double(CVPixelBufferGetHeight(buffer)))
@@ -71,6 +77,12 @@ final class PoseDetector {
             return (Point(x:(x0+x1)/2,y:(y0+y1)/2),(x1-x0)/2,(y1-y0)/2)
         }
         result.leftEyeCenter=bounds(left)?.0;result.rightEyeCenter=bounds(right)?.0
+        func eyeWidth(_ points:[Point])->Double{
+            var width=0.0
+            for a in points {for b in points {width=max(width,a.distance(to:b,aspect:aspect))}}
+            return width
+        }
+        result.leftEyeWidth=eyeWidth(left);result.rightEyeWidth=eyeWidth(right)
         result.noseCenter=bounds(path(landmarks.nose,closed:false))?.0
         if let mouth=bounds(inner) {
             result.mouthCenter=mouth.0;result.mouthRadiusX=mouth.1;result.mouthRadiusY=mouth.2

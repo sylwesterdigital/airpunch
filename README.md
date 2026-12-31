@@ -1,6 +1,6 @@
 # AirPunch
 
-Native macOS motion instrument by Sylwester Digital. **v0.2.6 — Spatial Motion & Face Arcade**.
+Native macOS motion instrument by Sylwester Digital. **v0.2.7 — 3D Gaze & Bubble Playground**.
 
 AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. It uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native UI, AVFoundation for source and session video, and AVAudioEngine for polyphonic sound.
 
@@ -13,7 +13,7 @@ AirPunch turns a webcam or local video into a playable surface. A finger is a vi
 
 Ten original procedural voices: kick, click, bell, zap, wood, snare, Reese bass, FM bass, acid stab and metallic hit.
 
-## Spatial Motion & Face Arcade (v0.2.6)
+## 3D Gaze & Bubble Playground (v0.2.7)
 
 - **Pads**: existing drum/pad instrument. **Air String**: touch two index fingertips to produce a luminous oscillator string. **Hybrid**: play pads and string together.
 - **Soap Bubble**: a translucent iridescent bubble travels across the video viewport and reflects from its four boundaries. Both index fingers are moving circular colliders; impacts transfer directional velocity using relative-velocity reflection and swept contact. Wall/finger bounces have quiet procedural bell/wood tones. Mouse demo simulates a fingertip. Select a source or Mouse demo to start the bubble moving.
@@ -21,6 +21,10 @@ Ten original procedural voices: kick, click, bell, zap, wood, snare, Reese bass,
 
 - **Bubble Mouth Catch**: open your mouth and move into the bouncing bubble (or guide it using an index finger). An open-mouth landmark ellipse collides with the bubble, increments the score, plays a procedural sound and respawns the bubble elsewhere. Closed or untracked mouths cannot catch.
 - **Bubble Blink Laser**: two visible aim guides project from eye landmarks in the direction from the nose toward the eye midpoint. Tilt and move your head to align the guides with the bubble, then blink or wink. Each open-to-closed eye gesture fires once; a ray intersection pops and respawns the bubble. This is 2D head-directed aiming, not gaze tracking. The face games require live camera or video tracking rather than Mouse demo; face detection works with the skeleton overlay disabled.
+
+- **3D Gaze Laser**: a separate alternative to Bubble Blink Laser. Uses Vision head yaw, pitch and roll (landmark fallback if missing), plus each visible pupil's offset in the eye. A virtual pinhole camera back-projects each eye, rotates its forward direction, and projects a 3D beam toward a foreground target plane. Aim the endpoint reticle at the bubble; blink/wink to fire. Scoring uses a virtual 3D ray/sphere intersection, not just overlapping 2D line segments. The last reliable open-eye pupil sample is retained across a blink. When pupil landmarks are missing, head aim remains available. Head and eye origins, rays and mirroring are coordinated; the brighter firing pulse widens toward the foreground. The webcam supplies approximate facial pose and 2D pupil landmarks, **not calibrated 3D gaze, eye depth, or measured world-space bubble distance**. The target plane is a virtual scene in front of the estimated head depth.
+- **Bubble Mouth Loop**: exactly one bubble, initially held at the mouth. Close your mouth, then open to release it from your mouth with a gentle head-steered launch. It rebounds off the video edges. Close/reopen and move your mouth into the flying bubble to catch and hold that same bubble; close/open again to release. Catching is disabled during the initial departure and while the face is lost. No automatic respawn or duplicate bubbles.
+- **Bubble Head Bounce**: only the head is the active collider. Vision face bounding box, cheek/chin contour and roll fit a visible rotated head ellipse (the forehead arc is estimated). Moving the head sweeps this oval through the virtual ball; contact reflects relative velocity and transfers directional impulse. Head hits have a separate count and procedural kick sound; the video walls still reflect the bubble. Tracking loss clears the collider. Mouth Loop and Head Bounce pause hand inference unless Skeleton + face is enabled.
 
 ### Contact and reach
 
@@ -53,6 +57,7 @@ Raw video and synthesized event playback share a monotonic session timeline, but
 - v0.2.4: native Dock icon, skeleton/face diagnostic overlay, Air String and Hybrid live performance modes.
 - v0.2.5: adaptive fingertip hit zones, extended string, Soap Bubble and Air Frame.
 - v0.2.6: per-edge stereo, adaptive depth, mouth catch and blink laser bubble modes.
+- v0.2.7: virtual 3D gaze laser, single-bubble mouth release/catch, and rotating face-oval bubble physics.
 - v0.3.0: imported backing audio, tempo calibration, loop and count-in, deeper timeline editing and sample-accurate scheduling.
 - v0.4.0: gesture mapping, continuous automation recording, expanded procedural synthesis and modulation parameters.
 - Model Lab: capture and annotate examples, import trained Core ML object detectors, track percussion-stick endpoints, add custom gestures such as tongue-out; optional depth-aware input.

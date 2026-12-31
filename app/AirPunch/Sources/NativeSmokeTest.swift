@@ -56,7 +56,7 @@ func runSelfTest() throws {
         throw CheckFailure(message:"Native Dock icon is missing or unreadable")
     }
     try sessionChecks()
-    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, and Dock icon checks passed")
+    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, virtual 3D gaze, mouth bubble cycle, head oval collisions, and Dock icon checks passed")
 }
 
 
@@ -155,6 +155,7 @@ private func motionChecks(format:AVAudioFormat) throws {
     try check(gesture.link==nil,"Recalibration releases link")
     try physicsChecks()
     try spatialAndFaceChecks()
+    try facePlaygroundChecks()
     for tone in StringTone.allCases {
         let b=Synth.makeString(tone,format:format)
         let samples=b.floatChannelData![0]
@@ -297,4 +298,90 @@ private func spatialAndFaceChecks() throws {
     try check(!arcade.mouthOpen && !arcade.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:3.6),"Stale face cannot catch")
     let reflected=pose.mirrored()
     try check(abs((reflected.leftEyeCenter?.x ?? 0)-0.6)<1e-9 && reflected.leftEye==pose.leftEye,"Mirrored aim preserves anatomical eye state")
+}
+
+private func facePlaygroundChecks() throws {
+    var pose=MotionPose()
+    pose.faceCenter=Point(x:0.5,y:0.50);pose.faceRadiusX=0.18;pose.faceRadiusY=0.24
+    pose.faceContour=[Point(x:0.33,y:0.47),Point(x:0.36,y:0.62),Point(x:0.5,y:0.72),Point(x:0.64,y:0.62),Point(x:0.67,y:0.47)]
+    pose.leftEyeCenter=Point(x:0.42,y:0.43);pose.rightEyeCenter=Point(x:0.58,y:0.43)
+    pose.leftEyeWidth=0.075;pose.rightEyeWidth=0.075
+    pose.leftEye=0.30;pose.rightEye=0.30
+    pose.noseCenter=Point(x:0.5,y:0.50);pose.mouthCenter=Point(x:0.5,y:0.60)
+    pose.mouthRadiusX=0.045;pose.mouthRadiusY=0.025;pose.mouth=0.08
+    pose.yaw=0;pose.pitch=0;pose.roll=0
+    let eye=Point(x:0.42,y:0.43)
+    let base=GazeGeometry.ray(pose,center:eye,eye:.centered,aspect:1)
+    try check(abs(base.beam.start.x-eye.x)<1e-9 && abs(base.beam.start.y-eye.y)<1e-9,"Projected 3D ray starts at the eye")
+    try check(base.direction.z < -0.99 && abs(base.direction.x)<1e-9 && abs(base.direction.y)<1e-9,"Frontal head looks out of face, not up the screen")
+    try check(base.end.z < base.origin.z && abs(base.end.z-base.targetDepth)<1e-8,"Beam reaches virtual foreground plane")
+    try check(base.hit(base.beam.end,radius:0.05) != nil,"Virtual ray intersects sphere at projected aim point")
+    try check(base.hit(Point(x:0.95,y:0.95),radius:0.03)==nil,"Virtual ray misses a distant sphere")
+    pose.yaw=0.32
+    let turned=GazeGeometry.ray(pose,center:eye,eye:.centered,aspect:1)
+    try check(turned.direction.x>0.2 && turned.beam.end.x>base.beam.end.x,"Head yaw steers beam horizontally")
+    pose.pitch=0.24
+    let tilted=GazeGeometry.ray(pose,center:eye,eye:.centered,aspect:1)
+    try check(tilted.direction.y>0.15 && tilted.beam.end.y>turned.beam.end.y,"Head pitch steers beam vertically")
+    let mirrored=pose.mirrored()
+    let mirrorRay=GazeGeometry.ray(mirrored,center:Point(x:1-eye.x,y:eye.y),eye:.centered,aspect:1)
+    try check(abs(mirrorRay.beam.end.x-(1-tilted.beam.end.x))<1e-8 && abs(mirrorRay.beam.end.y-tilted.beam.end.y)<1e-8,"3D mirror reverses horizontal aim")
+    pose.yaw=0;pose.pitch=0
+    pose.leftPupil=Point(x:0.435,y:0.43);pose.rightPupil=Point(x:0.58,y:0.43)
+    guard let pupil=GazeGeometry.eyeSample(center:eye,pupil:pose.leftPupil,width:pose.leftEyeWidth,roll:0,aspect:1) else{throw CheckFailure(message:"Pupil sample")}
+    let gaze=GazeGeometry.ray(pose,center:eye,eye:pupil,aspect:1)
+    try check(gaze.beam.end.x>base.beam.end.x && abs(gaze.beam.start.x-0.435)<1e-8,"Pupil offset moves origin and gaze direction")
+    pose.roll=0.4
+    let rolled=GazeGeometry.ray(pose,center:eye,eye:pupil,aspect:1)
+    try check(abs(rolled.direction.y-gaze.direction.y)>0.03,"Head roll rotates eye-local gaze offset")
+    pose.roll=0
+    let game=GazeArcade(),target=gaze.beam.end
+    _=game.observe(pose,aspect:1,time:1,bubble:target,radius:0.055)
+    try check(game.usesPupils && game.preview.count==2,"Independent pupil-aware aim guides")
+    pose.leftEye=0.07;pose.leftPupil=Point(x:0.1,y:0.1)
+    let fired=game.observe(pose,aspect:1,time:1.05,bubble:target,radius:0.055)
+    try check(fired.0==1 && fired.1 && game.score==1,"Blink fires cached open-eye 3D gaze and scores")
+    try check(game.observe(pose,aspect:1,time:1.10,bubble:target,radius:0.055).0==0,"Held blink cannot repeat")
+    game.expire(time:1.5)
+    try check(game.preview.isEmpty,"Stale gaze guides expire")
+
+    let loop=MouthBubbleCycle(),center=Point(x:0.5,y:0.60)
+    try check(loop.held && loop.score==0,"Single bubble starts held")
+    pose.mouth=0.30
+    try check(loop.observe(pose,aspect:1,time:2)==nil && loop.held,"An initially open mouth is not armed")
+    pose.mouth=0.08;_=loop.observe(pose,aspect:1,time:2.05)
+    try check(loop.armed,"Closing arms held bubble")
+    pose.mouth=0.28
+    guard let launch=loop.observe(pose,aspect:1,time:2.1) else{throw CheckFailure(message:"Opening releases one bubble")}
+    try check(!loop.held && launch.0==center && launch.1.length>0.5,"Release begins at the mouth with velocity")
+    try check(!loop.catchBubble(from:center,to:center,radius:0.055,aspect:1,time:2.11),"No immediate self-catch")
+    let above=Point(x:0.5,y:0.42),below=Point(x:0.5,y:0.78)
+    _=loop.catchBubble(from:center,to:above,radius:0.055,aspect:1,time:2.2)
+    _=loop.observe(pose,aspect:1,time:2.35)
+    try check(!loop.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:2.36),"Must close and reopen to catch")
+    pose.mouth=0.08;_=loop.observe(pose,aspect:1,time:2.40)
+    pose.mouth=0.28;_=loop.observe(pose,aspect:1,time:2.53)
+    try check(loop.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:2.55) && loop.held && loop.score==1,"Catch returns the same bubble to held state")
+    try check(loop.observe(pose,aspect:1,time:2.57)==nil && loop.held,"Holding open cannot create a second bubble")
+    pose.mouth=0.08;_=loop.observe(pose,aspect:1,time:2.6)
+    pose.mouth=0.28
+    try check(loop.observe(pose,aspect:1,time:2.7) != nil && !loop.held && loop.score==1,"Caught bubble can be released again")
+    loop.expire(time:3.1)
+    try check(!loop.catchBubble(from:above,to:below,radius:0.055,aspect:1,time:3.11),"Lost face cannot catch")
+
+    guard let fit=HeadOval.from(pose,aspect:1) else{throw CheckFailure(message:"Face contour oval fit")}
+    try check(fit.rx>0.1 && fit.ry>0.15 && fit.outline(aspect:1).count==65,"Face oval describes a closed collision boundary")
+    let ball=BubblePhysics()
+    ball.reset(aspect:1,position:Point(x:0.66,y:0.5),velocity:MotionVector(x:-0.5,y:0))
+    let head=HeadOval(center:MotionVector(x:0.45,y:0.5),rx:0.14,ry:0.22,angle:0)
+    ball.updateHead(head,aspect:1,time:4)
+    let stationary=ball.step(dt:0.06,aspect:1,time:4.01)
+    try check(stationary.contains{$0.head && !$0.finger} && ball.velocity.x>0,"Stationary face oval reflects incoming bubble")
+    ball.reset(aspect:1,position:Point(x:0.65,y:0.5),velocity:MotionVector(x:0.15,y:0))
+    ball.updateHead(HeadOval(center:MotionVector(x:0.30,y:0.5),rx:0.12,ry:0.22,angle:0.2),aspect:1,time:5)
+    ball.updateHead(HeadOval(center:MotionVector(x:0.50,y:0.5),rx:0.12,ry:0.22,angle:0.2),aspect:1,time:5.1)
+    let moved=ball.step(dt:0.04,aspect:1,time:5.1)
+    try check(moved.contains{$0.head} && ball.velocity.x>0.5,"Moving tilted head transfers directional impulse")
+    _=ball.step(dt:0.033,aspect:1,time:5.5)
+    try check(ball.headOval==nil,"Stale head collider cannot produce phantom bounces")
 }

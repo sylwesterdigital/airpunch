@@ -27,6 +27,8 @@ final class Stage: NSView {
     var eyePreview:[EyeBeam]=[]
     var eyeShots:[EyeBeam]=[]
     var arcadeScore=0
+    var headOval:HeadOval?
+    var heldBubble:Point?
     var arcadeBurst:(Point,Double)?
     var pose:MotionPose? {didSet{needsDisplay=true}}
     var handBones:[[Point]]=[] {didSet{needsDisplay=true}}
@@ -205,8 +207,22 @@ final class Stage: NSView {
                 }
             }
         }
-        if mode.usesBubble,let center=bubbleCenter {
-            let p=viewPoint(center),r=CGFloat(bubbleRadius)*shortEdge
+        if mode == .headBounce,let oval=headOval {
+            let points=oval.outline(aspect:aspect).map{viewPoint($0)}
+            let outline=NSBezierPath()
+            if let first=points.first {
+                outline.move(to:first)
+                for point in points.dropFirst(){outline.line(to:point)}
+                outline.close()
+                let c=padColors[0]
+                c.withAlphaComponent(0.08).setFill();outline.fill()
+                c.withAlphaComponent(0.18).setStroke();outline.lineWidth=10;outline.stroke()
+                c.withAlphaComponent(0.92).setStroke();outline.lineWidth=2.8;outline.stroke()
+            }
+        }
+        if mode.usesBubble,let center=bubbleCenter ?? (mode == .mouthLoop ? heldBubble:nil) {
+            let isHeld=mode == .mouthLoop && heldBubble != nil && bubbleCenter==nil
+            let p=viewPoint(center),r=CGFloat(bubbleRadius)*(isHeld ? 0.42:1.0)*shortEdge
             let oval=NSBezierPath(ovalIn:CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2))
             let blue=NSColor(srgbRed:0.24,green:0.88,blue:1,alpha:1)
             let pink=NSColor(srgbRed:1,green:0.45,blue:0.88,alpha:1)
@@ -224,7 +240,12 @@ final class Stage: NSView {
             let v=bubbleVelocity.unit(or:.zero)
             let tail=NSBezierPath();tail.move(to:CGPoint(x:p.x-CGFloat(v.x)*r*1.2,y:p.y-CGFloat(v.y)*r*1.2))
             tail.line(to:CGPoint(x:p.x-CGFloat(v.x)*r*2.1,y:p.y-CGFloat(v.y)*r*2.1))
-            blue.withAlphaComponent(0.38).setStroke();tail.lineWidth=2;tail.lineCapStyle = .round;tail.stroke()
+            if !isHeld {blue.withAlphaComponent(0.38).setStroke();tail.lineWidth=2;tail.lineCapStyle = .round;tail.stroke()}
+            if isHeld {
+                lime.withAlphaComponent(0.8).setStroke()
+                let heldRing=NSBezierPath(ovalIn:CGRect(x:p.x-r*1.16,y:p.y-r*1.16,width:r*2.32,height:r*2.32))
+                heldRing.lineWidth=2;heldRing.stroke()
+            }
             let flash=max(0,1-(now-bubbleFlash)/0.25)
             if flash>0 {
                 let rr=r*(1+CGFloat(1-flash)*0.65)
@@ -235,27 +256,53 @@ final class Stage: NSView {
         if mode.usesFaceGame {
             let badge=CGRect(x:rect.maxX-151,y:rect.minY+10,width:139,height:39)
             NSColor.black.withAlphaComponent(0.78).setFill();NSBezierPath(roundedRect:badge,xRadius:7,yRadius:7).fill()
-            text(mode == .mouthCatch ? "CAUGHT":"POPPED",at:CGPoint(x:badge.minX+12,y:badge.minY+6),color:lime,size:10)
+            text(mode == .headBounce ? "HEAD HITS":((mode == .mouthCatch || mode == .mouthLoop) ? "CAUGHT":"POPPED"),at:CGPoint(x:badge.minX+12,y:badge.minY+6),color:lime,size:10)
             text(String(format:"%03d",arcadeScore),at:CGPoint(x:badge.minX+12,y:badge.minY+18),color:.white,size:14,weight:.bold)
-            if mode == .mouthCatch,let pose=arcadePose,let center=pose.mouthCenter {
+            if (mode == .mouthCatch || mode == .mouthLoop),let pose=arcadePose,let center=pose.mouthCenter {
                 let p=viewPoint(center),rx=max(5,pose.mouthRadiusX*rect.width),ry=max(3,pose.mouthRadiusY*rect.height)
                 let ring=NSBezierPath(ovalIn:CGRect(x:p.x-rx,y:p.y-ry,width:rx*2,height:ry*2))
                 let color=mouthOpen ? lime:NSColor.systemPink
                 color.withAlphaComponent(0.19).setFill();ring.fill()
                 color.setStroke();ring.lineWidth=2.8;ring.stroke()
-                text(mouthOpen ? "CATCH":"OPEN",at:CGPoint(x:p.x,y:p.y+ry+6),color:color,size:11,center:true)
+                text(mode == .mouthLoop && heldBubble != nil ? (mouthOpen ? "CLOSE TO ARM":"OPEN TO RELEASE"):(mouthOpen ? "CATCH":"OPEN"),at:CGPoint(x:p.x,y:p.y+ry+6),color:color,size:11,center:true)
             }
-            if mode == .blinkLaser {
+            if mode.usesLaser {
                 func drawRay(_ beam:EyeBeam,color:NSColor,width:CGFloat,alpha:CGFloat){
                     let a=viewPoint(beam.start),b=viewPoint(beam.end)
                     let ray=NSBezierPath();ray.move(to:a);ray.line(to:b);ray.lineWidth=width;ray.lineCapStyle = .round
-                    color.withAlphaComponent(alpha).setStroke();ray.stroke()
+                    if beam.projected3D,width>=3 {
+                        let dx=b.x-a.x,dy=b.y-a.y,length=hypot(dx,dy)
+                        if length>0.1 {
+                            let nx = -dy/length,ny=dx/length
+                            let taper=NSBezierPath()
+                            let w0=width*0.24,w1=width*0.66
+                            taper.move(to:CGPoint(x:a.x+nx*w0,y:a.y+ny*w0))
+                            taper.line(to:CGPoint(x:b.x+nx*w1,y:b.y+ny*w1))
+                            taper.line(to:CGPoint(x:b.x-nx*w1,y:b.y-ny*w1))
+                            taper.line(to:CGPoint(x:a.x-nx*w0,y:a.y-ny*w0));taper.close()
+                            color.withAlphaComponent(alpha).setFill();taper.fill()
+                        }else{
+                            color.withAlphaComponent(alpha).setFill()
+                            NSBezierPath(ovalIn:CGRect(x:b.x-width/2,y:b.y-width/2,width:width,height:width)).fill()
+                        }
+                    }else{
+                        color.withAlphaComponent(alpha).setStroke();ray.stroke()
+                    }
                 }
                 for beam in eyePreview {
                     drawRay(beam,color:lime,width:1.4,alpha:0.48)
                     let p=viewPoint(beam.start)
                     let eye=NSBezierPath(ovalIn:CGRect(x:p.x-5,y:p.y-5,width:10,height:10))
                     lime.withAlphaComponent(0.86).setStroke();eye.lineWidth=2;eye.stroke()
+                    if beam.projected3D {
+                        let target=viewPoint(beam.end)
+                        if rect.contains(target){
+                            let aim=NSBezierPath(ovalIn:CGRect(x:target.x-8,y:target.y-8,width:16,height:16))
+                            aim.move(to:CGPoint(x:target.x-12,y:target.y));aim.line(to:CGPoint(x:target.x+12,y:target.y))
+                            aim.move(to:CGPoint(x:target.x,y:target.y-12));aim.line(to:CGPoint(x:target.x,y:target.y+12))
+                            lime.withAlphaComponent(0.64).setStroke();aim.lineWidth=1.2;aim.stroke()
+                        }
+                    }
                 }
                 for beam in eyeShots {
                     let fade=CGFloat(max(0,1-(now-beam.time)/0.24))

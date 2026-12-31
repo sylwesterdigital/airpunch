@@ -6,7 +6,7 @@ Requires macOS 13 or later, Xcode (recommended 16+), Python 3.10+, and a Metal d
 
 ```sh
 cd /path/to/extracted/source
-./watch-updates.sh --check-zip /path/to/AIRPUNCH_RELEASE_v0.2.6.zip
+./watch-updates.sh --check-zip /path/to/AIRPUNCH_RELEASE_v0.2.7.zip
 ./app/scripts/build-release.sh --development --output "$PWD/local-build"
 open "$PWD/local-build/AirPunch.app"
 ```
@@ -23,7 +23,7 @@ The build script runs offline Python archive/Git tests, builds for the host arch
 - Quit/reopen, confirm mapping persisted; disconnect/reconnect camera, refresh and select it again.
 - Check CPU/GPU usage and latency on your specific Mac. Tracking is best-effort; this version is not calibrated for musical performance or physical-depth collisions.
 
-## Session Studio acceptance checklist (v0.2.6)
+## Session Studio acceptance checklist (v0.2.7)
 
 - Start Mouse demo with no camera; open Studio, uncheck Record video, and record several strikes. Stop; verify per-pad timeline lanes and hit velocities. Replay with Play video off and no camera.
 - Record a short take with camera and Record video enabled. Stop and wait for the writer. Confirm the raw video preview runs alongside the recorded hits; saved video is silent and original orientation.
@@ -47,10 +47,10 @@ git remote -v
 
 Use a clean main branch with origin pointing to `git@github.com:sylwesterdigital/airpunch.git`. The initial watcher allows an existing bare README headed **# airpunch**; other unmanaged files will not be overwritten. Do not extract the entire ZIP into the clone: staging, ownership, and version validation belong to the watcher.
 
-Stop the running watcher first (Ctrl-C for a foreground watcher, uninstall the LaunchAgent first if using one). If watcher 1.2.0 is already installed, keep it; otherwise install the exact watcher from the v0.2.6 ZIP once. Do not stage or commit the script manually; the watcher accepts the exact checksum matching the incoming release, and manages the release commit:
+Stop the running watcher first (Ctrl-C for a foreground watcher, uninstall the LaunchAgent first if using one). If watcher 1.2.0 is already installed, keep it; otherwise install the exact watcher from the v0.2.7 ZIP once. Do not stage or commit the script manually; the watcher accepts the exact checksum matching the incoming release, and manages the release commit:
 
 ```sh
-ZIP="$HOME/Downloads/AIRPUNCH_RELEASE_v0.2.6.zip"
+ZIP="$HOME/Downloads/AIRPUNCH_RELEASE_v0.2.7.zip"
 mkdir -p updates
 unzip -p "$ZIP" watch-updates.sh > updates/watch-updates.new
 bash -n updates/watch-updates.new
@@ -67,8 +67,8 @@ gh auth status --hostname github.com
 # Only for first-ever setup; skip if AirPunchNotary is already configured:
 # ./watch-updates.sh --configure --profile AirPunchNotary
 mkdir -p updates
-cp "$ZIP" updates/.incoming-v0.2.6.zip
-mv updates/.incoming-v0.2.6.zip "updates/$(basename "$ZIP")"
+cp "$ZIP" updates/.incoming-v0.2.7.zip
+mv updates/.incoming-v0.2.7.zip "updates/$(basename "$ZIP")"
 ./watch-updates.sh --once --retry
 ```
 
@@ -80,7 +80,7 @@ Sequence: validate the ZIP manifest and hashes; confirm main and remote/tag stat
 
 The installable DMG is `dist/AirPunch-X.Y.Z-universal.dmg` with checksum, plus a GitHub Release. The signed update ZIP, signed appcast, update metadata and any delta are archived under `dist/vX.Y.Z/` and published to GitHub alongside the DMG.
 
-## Motion Playground acceptance checklist (v0.2.6)
+## Motion Playground acceptance checklist (v0.2.7)
 
 1. Install the signed DMG/update. Confirm the AirPunch Dock and Finder icon.
 2. With no camera, select Air String and Mouse demo. Hover the center dot and move outward: a wave appears, pitch drops, and the string breaks beyond Reach. Move back to the center to recreate it. Exit the stage; sound should fade. Verify all four oscillator tones and master Output.
@@ -90,13 +90,21 @@ The installable DMG is `dist/AirPunch-X.Y.Z-universal.dmg` with checksum, plus a
 6. Verify Hybrid and skeleton/face overlay in every live mode. Source changes, mirroring and mode changes must release sustained voices and reset gesture state. Switch to Pads and record/replay a session. Non-Pads recording is deliberately blocked until continuous automation is supported.
 7. Stop source and Mouse demo; verify Sparkle update checks as before.
 
-## Spatial and facial game acceptance (v0.2.6)
+## Spatial and facial game acceptance (v0.2.7)
 
 1. With Air Frame linked, use stereo headphones. Keep the frame centered; the top and bottom voices should be near center, with left/right edges spread independently. Translate the frame horizontally and check that the on-screen pan indicators and audible positions move smoothly. Repeat with Mirror toggled. Air String also pans by its midpoint.
 2. With Adaptive depth enabled, calibrate using two index fingertips held 15 cm apart at a comfortable playing depth. Create a string or frame, keep the physical hand span roughly fixed, and move hands and head closer to the camera and then farther away. Verify the scale/status changes and the link does not pop merely because of the larger projection. Test actual overextension and re-touch. Turn the checkbox off for fixed projection and recalibrate if changing the source or the performer.
 3. Choose Bubble Mouth Catch. Keep the mouth closed while it overlaps a bubble (no score), then open it and move or guide the bubble into the mouth. Verify +1, a visible burst, a procedural bell and respawn. Cover the face and verify the mouth target clears.
 4. Choose Bubble Blink Laser. With eyes comfortably open, tilt the head until a guide intersects the bubble. Wink or blink; verify a brief ray, one score when intersecting, burst and respawn. Hold the eye closed: no repeated fire. Reopen and blink after a short interval. Try missing intentionally. Cover the face and verify no stale aim. Both games work with Skeleton + face unchecked.
 5. Check actual camera latency and stereo output on the target Mac. Native deterministic self-tests cover projection ratios, stereo coordinates, frame reach, blink transitions, ray intersection, swept mouth catch, cooldown and stale landmarks, but not the physical camera or speaker response.
+
+## 3D Gaze & Bubble Playground acceptance (v0.2.7)
+
+1. Choose 3D Gaze Laser with camera and good lighting. Look straight ahead: unlike Bubble Blink Laser, the projected beams emerge from each eye toward the foreground, not automatically toward the top. Turn left/right, raise/lower the head, and roll it. Verify the guides track orientation and the endpoint reticles move.
+2. Keep the head still, then move the eyes within their sockets; when reliable pupil landmarks are available the guide positions should respond. Blink/wink with a reticle over a bubble and confirm the shot starts at the eye, widens along the projection, scores once, pops the bubble and respawns. Verify misses don't score. If pupils are unavailable, the status reads HEAD AIM and the head still steers. Toggle Mirror and check horizontal aim reverses. The virtual target plane is approximate; webcam gaze and depths are not calibrated physical tracking.
+3. Choose Bubble Mouth Loop. Close/open to release exactly one bubble from the mouth. Keep the mouth open: no further spawn and no immediate self-catch. After departure, close and reopen, move into the bubble, and verify it is held at the mouth with a score and catch sound rather than replaced. Close and open again to release the same bubble. Cover the face while flying or held: no phantom catches or releases; the flying bubble keeps bouncing.
+4. Choose Bubble Head Bounce. With Skeleton + face off, move the face oval toward the ball. Verify it bounces off the displayed tilted ellipse with directional velocity and scores head impacts; wall bounces don't count. The forehead curve is an approximation. Cover the face to remove the collider; hand movements must not affect the ball. Enable Skeleton + face and verify visual landmarks without enabling finger collisions in this mode.
+5. Verify all old modes, mirror/source changes, score reset and pad recording. The face games remain live-only. Native deterministic tests exercise virtual projection, ray/sphere hits and misses, pre-blink pupil caching, single-bubble lifecycle, and moving/rotated oval bounces. They do not exercise actual camera inference, latency, eye-gaze accuracy or audio on hardware.
 
 ## Failed release cleanup
 

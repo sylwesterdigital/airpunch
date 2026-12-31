@@ -1,3 +1,11 @@
+# AirPunch 0.2.7 — 3D Gaze & Bubble Playground
+
+- Separate 3D Gaze Laser mode: head yaw, pitch and roll, optional pupil offsets, per-eye camera-space forward vectors and perspective-projected tapered beams. Endpoint reticles indicate aim. Blink/wink fires using the last reliable open-eye pupil estimate; virtual 3D ray/sphere collision pops and scores. Conventional 2D Bubble Blink Laser retained. Webcam gaze and depth are approximate, not calibrated eye tracking.
+- Bubble Mouth Loop: single held/flying bubble, open-to-release gesture, departure guard, close/reopen to catch, held state, and re-release of the same bubble. Moving-mouth sweep and tracking-loss guard. No duplicate or automatic respawn.
+- Bubble Head Bounce: moving, rotated face oval fitted to the visible face contour and bounding box, swept elliptical collision, directional head impulse and separate head score; no fingertip collisions. Forehead arc approximated rather than hair segmentation.
+- Pause hand inference in the two head/mouth-only modes unless the skeleton overlay needs it. Retain original procedural one-shots, Metal video, AppKit overlays, Studio schema, watcher 1.2.0, notarization and Sparkle.
+- Added native deterministic checks and offline project tests. Actual Mac build, camera performance, gaze accuracy and audio still require on-device acceptance. Non-Pads modes are live-only.
+
 # AirPunch 0.2.6 — Spatial Motion & Face Arcade
 
 - Independent, smoothly controlled stereo pan for each Air Frame oscillator according to its edge midpoint, and midpoint stereo for Air String. Pan readouts on the frame.

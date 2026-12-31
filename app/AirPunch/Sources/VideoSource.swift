@@ -88,16 +88,17 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var poseEnabled:Bool
     private var faceEnabled:Bool
     private var fastFace:Bool
+    private var handEnabled:Bool
     private var lastPoseSchedule=0.0
     private var lastBodySchedule=0.0
-    func setTracking(skeleton:Bool,face:Bool,fast:Bool) {
-        poseLock.lock();poseEnabled=skeleton;faceEnabled=face;fastFace=fast;poseLock.unlock()
+    func setTracking(skeleton:Bool,face:Bool,fast:Bool,hands:Bool) {
+        poseLock.lock();poseEnabled=skeleton;faceEnabled=face;fastFace=fast;handEnabled=hands;poseLock.unlock()
     }
     let frame: (CVPixelBuffer,Double)->Void
     let hands: ([Stick],[[Point]],Double?,Double)->Void
     let pose: (MotionPose,Double)->Void
-    init(poseEnabled:Bool,faceEnabled:Bool,fastFace:Bool,frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],[[Point]],Double?,Double)->Void,pose:@escaping(MotionPose,Double)->Void) {
-        self.poseEnabled=poseEnabled;self.faceEnabled=faceEnabled;self.fastFace=fastFace;self.frame=frame;self.hands=hands;self.pose=pose
+    init(poseEnabled:Bool,faceEnabled:Bool,fastFace:Bool,handEnabled:Bool,frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],[[Point]],Double?,Double)->Void,pose:@escaping(MotionPose,Double)->Void) {
+        self.poseEnabled=poseEnabled;self.faceEnabled=faceEnabled;self.fastFace=fastFace;self.handEnabled=handEnabled;self.frame=frame;self.hands=hands;self.pose=pose
     }
     func captureOutput(_ output: AVCaptureOutput,didOutput sampleBuffer: CMSampleBuffer,from connection: AVCaptureConnection) {
         if let buffer=CMSampleBufferGetImageBuffer(sampleBuffer) { accept(buffer) }
@@ -107,11 +108,12 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         frame(buffer,time)
         poseLock.lock()
         let enabled=poseEnabled
+        let wantsHands=handEnabled || enabled
         let schedulePose=(enabled || faceEnabled) && time-lastPoseSchedule >= (fastFace ? 0.025:0.13)
         let includeBody=enabled && time-lastBodySchedule>=0.13
         if schedulePose {lastPoseSchedule=time}
         poseLock.unlock()
-        if gate.wait(timeout:.now()) == .success {
+        if wantsHands && gate.wait(timeout:.now()) == .success {
             visionQueue.async { [self] in
                 defer { gate.signal() }
                 let (sticks,bones,scale)=detector.detect(buffer,skeleton:enabled)
@@ -137,7 +139,8 @@ final class VideoSource {
     var poseEnabled=false {didSet{syncTracking()}}
     var faceEnabled=false {didSet{syncTracking()}}
     var fastFace=false {didSet{syncTracking()}}
-    private func syncTracking(){sink?.setTracking(skeleton:poseEnabled,face:faceEnabled,fast:fastFace)}
+    var handEnabled=true {didSet{syncTracking()}}
+    private func syncTracking(){sink?.setTracking(skeleton:poseEnabled,face:faceEnabled,fast:fastFace,hands:handEnabled)}
     var onStatus: ((String)->Void)?
     private let cameraQueue = DispatchQueue(label:"airpunch.camera",qos:.userInitiated)
     private var generation = UUID()
@@ -162,13 +165,13 @@ final class VideoSource {
         if let s=session { cameraQueue.async { s.stopRunning() } }; session=nil; sink=nil
     }
     private func makeSink(_ token: UUID) -> FrameSink {
-        FrameSink(poseEnabled:poseEnabled,faceEnabled:faceEnabled,fastFace:fastFace,frame: { [weak self] buffer,time in
+        FrameSink(poseEnabled:poseEnabled,faceEnabled:faceEnabled,fastFace:fastFace,handEnabled:handEnabled,frame: { [weak self] buffer,time in
             DispatchQueue.main.async { [weak self] in
                 guard let self=self,self.generation==token else { return }; self.onFrame?(buffer,time)
             }
         },hands: { [weak self] sticks,bones,scale,time in
             DispatchQueue.main.async { [weak self] in
-                guard let self=self,self.generation==token else { return }; self.onHands?(sticks,bones,scale,time)
+                guard let self=self,self.generation==token,(self.handEnabled || self.poseEnabled) else { return }; self.onHands?(sticks,bones,scale,time)
             }
         },pose: { [weak self] pose,time in
             DispatchQueue.main.async { [weak self] in

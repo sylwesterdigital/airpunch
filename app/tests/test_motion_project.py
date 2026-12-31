@@ -88,4 +88,21 @@ class MotionProjectTests(unittest.TestCase):
             self.assertIn(token,sources["Stage"])
         self.assertIn("try spatialAndFaceChecks()",sources["NativeSmokeTest"])
 
+    def test_face_playground_3d_and_single_bubble_wired(self):
+        source=APP/"AirPunch/Sources"
+        sources={p.stem:p.read_text() for p in source.glob("*.swift")}
+        for token in ("case .gazeLaser", "case .mouthLoop", "case .headBounce", "struct VirtualCamera", "struct GazeRay", "func unproject", "func hit(_ center:Point", "class GazeArcade", "cachedAt", "class MouthBubbleCycle", "closedSinceRelease", "struct HeadOval", "func updateHead", "obstacle.local"):
+            self.assertIn(token,sources["Motion"])
+        for token in ("observation.yaw", "observation.pitch", "observation.roll", "landmarks.leftPupil", "landmarks.rightPupil", "result.faceContour"):
+            self.assertIn(token,sources["PoseDetector"])
+        for token in ("gazeArcade.observe", "mouthLoop.observe", "mouthLoop.catchBubble", "mouthLoop.held", "bubble.updateHead", "HeadOval.from", "headHits", "resetFaceGames"):
+            self.assertIn(token,sources["main"])
+        for token in ("headOval", "heldBubble", "beam.projected3D", "mode.usesLaser"):
+            self.assertIn(token,sources["Stage"])
+        self.assertIn("wantsHands && gate.wait",sources["VideoSource"])
+        self.assertIn("try facePlaygroundChecks()",sources["NativeSmokeTest"])
+        self.assertIn("Blink fires cached open-eye 3D gaze and scores",sources["NativeSmokeTest"])
+        self.assertIn("Catch returns the same bubble to held state",sources["NativeSmokeTest"])
+        self.assertIn("Moving tilted head transfers directional impulse",sources["NativeSmokeTest"])
+
 if __name__=="__main__":unittest.main()
