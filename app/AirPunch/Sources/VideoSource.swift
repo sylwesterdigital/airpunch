@@ -13,9 +13,9 @@ private final class HandDetector {
         guard let p = try? observation.recognizedPoint(joint),p.confidence >= 0.45 else { return nil }
         return Point(x:Double(p.location.x),y:1-Double(p.location.y))
     }
-    func detect(_ buffer: CVPixelBuffer) -> [Stick] {
+    func detect(_ buffer: CVPixelBuffer, skeleton: Bool) -> ([Stick],[[Point]]) {
         do { try VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:]).perform([request]) }
-        catch { wrists = [:]; return [] }
+        catch { wrists = [:]; return ([],[]) }
         let hands = (request.results ?? []).compactMap { observation -> (VNHumanHandPoseObservation,Point)? in
             guard let wrist = point(observation,.wrist) else { return nil }; return (observation,wrist)
         }
@@ -33,19 +33,35 @@ private final class HandDetector {
             assigned[i]=id;used.insert(id)
         }
         var nextWrists: [Int:Point] = [:], result: [Stick] = []
+        var bones:[[Point]]=[]
         let joints: [(Finger,VNHumanHandPoseObservation.JointName,VNHumanHandPoseObservation.JointName)] = [
             (.index,.indexTip,.indexPIP),(.middle,.middleTip,.middlePIP),(.thumb,.thumbTip,.thumbMP),
             (.ring,.ringTip,.ringPIP),(.little,.littleTip,.littlePIP)]
         for (i,hand) in hands.enumerated() {
             guard let id = assigned[i] else { continue }
             nextWrists[id] = hand.1
+            if skeleton {
+                typealias J=VNHumanHandPoseObservation.JointName
+                let chains:[[J]]=[
+                    [.wrist,.thumbCMC,.thumbMP,.thumbIP,.thumbTip],
+                    [.wrist,.indexMCP,.indexPIP,.indexDIP,.indexTip],
+                    [.wrist,.middleMCP,.middlePIP,.middleDIP,.middleTip],
+                    [.wrist,.ringMCP,.ringPIP,.ringDIP,.ringTip],
+                    [.wrist,.littleMCP,.littlePIP,.littleDIP,.littleTip]
+                ]
+                for chain in chains {
+                    for k in 1..<chain.count {
+                        if let a=point(hand.0,chain[k-1]),let b=point(hand.0,chain[k]){bones.append([a,b])}
+                    }
+                }
+            }
             for (finger,tipJoint,baseJoint) in joints {
                 if let tip = point(hand.0,tipJoint), let base = point(hand.0,baseJoint) {
                     result.append(Stick(id: StickID(hand:id,finger:finger),tip:tip,base:base))
                 }
             }
         }
-        wrists=nextWrists; return result
+        wrists=nextWrists; return (result,bones)
     }
 }
 
@@ -55,10 +71,18 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     let visionQueue = DispatchQueue(label:"airpunch.vision",qos:.userInitiated)
     let gate = DispatchSemaphore(value:1)
     let detector = HandDetector()
+    private let poseDetector = PoseDetector()
+    private let poseQueue = DispatchQueue(label:"airpunch.pose",qos:.userInitiated)
+    private let poseGate = DispatchSemaphore(value:1)
+    private let poseLock = NSLock()
+    private var poseEnabled:Bool
+    private var lastPoseSchedule=0.0
+    func setPoseEnabled(_ value:Bool) {poseLock.lock();poseEnabled=value;poseLock.unlock()}
     let frame: (CVPixelBuffer,Double)->Void
-    let hands: ([Stick],Double)->Void
-    init(frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],Double)->Void) {
-        self.frame=frame; self.hands=hands
+    let hands: ([Stick],[[Point]],Double)->Void
+    let pose: (MotionPose,Double)->Void
+    init(poseEnabled:Bool,frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],[[Point]],Double)->Void,pose:@escaping(MotionPose,Double)->Void) {
+        self.poseEnabled=poseEnabled;self.frame=frame;self.hands=hands;self.pose=pose
     }
     func captureOutput(_ output: AVCaptureOutput,didOutput sampleBuffer: CMSampleBuffer,from connection: AVCaptureConnection) {
         if let buffer=CMSampleBufferGetImageBuffer(sampleBuffer) { accept(buffer) }
@@ -66,10 +90,23 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     func accept(_ buffer: CVPixelBuffer) {
         let time = CACurrentMediaTime()
         frame(buffer,time)
-        guard gate.wait(timeout:.now()) == .success else { return }
-        visionQueue.async { [self] in
-            defer { gate.signal() }
-            hands(detector.detect(buffer),time)
+        poseLock.lock()
+        let enabled=poseEnabled
+        let schedulePose=enabled && time-lastPoseSchedule>=0.13
+        if schedulePose {lastPoseSchedule=time}
+        poseLock.unlock()
+        if gate.wait(timeout:.now()) == .success {
+            visionQueue.async { [self] in
+                defer { gate.signal() }
+                let (sticks,bones)=detector.detect(buffer,skeleton:enabled)
+                hands(sticks,bones,time)
+            }
+        }
+        if schedulePose && poseGate.wait(timeout:.now()) == .success {
+            poseQueue.async { [self] in
+                defer {poseGate.signal()}
+                pose(poseDetector.detect(buffer),time)
+            }
         }
     }
 }
@@ -78,7 +115,9 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
 /// previously selected sources; the session itself starts/stops off the UI thread.
 final class VideoSource {
     var onFrame: ((CVPixelBuffer,Double)->Void)?
-    var onHands: (([Stick],Double)->Void)?
+    var onHands: (([Stick],[[Point]],Double)->Void)?
+    var onPose: ((MotionPose,Double)->Void)?
+    var poseEnabled=false {didSet{sink?.setPoseEnabled(poseEnabled)}}
     var onStatus: ((String)->Void)?
     private let cameraQueue = DispatchQueue(label:"airpunch.camera",qos:.userInitiated)
     private var generation = UUID()
@@ -103,13 +142,18 @@ final class VideoSource {
         if let s=session { cameraQueue.async { s.stopRunning() } }; session=nil; sink=nil
     }
     private func makeSink(_ token: UUID) -> FrameSink {
-        FrameSink(frame: { [weak self] buffer,time in
+        FrameSink(poseEnabled:poseEnabled,frame: { [weak self] buffer,time in
             DispatchQueue.main.async { [weak self] in
                 guard let self=self,self.generation==token else { return }; self.onFrame?(buffer,time)
             }
-        },hands: { [weak self] sticks,time in
+        },hands: { [weak self] sticks,bones,time in
             DispatchQueue.main.async { [weak self] in
-                guard let self=self,self.generation==token else { return }; self.onHands?(sticks,time)
+                guard let self=self,self.generation==token else { return }; self.onHands?(sticks,bones,time)
+            }
+        },pose: { [weak self] pose,time in
+            DispatchQueue.main.async { [weak self] in
+                guard let self=self,self.generation==token,self.poseEnabled else{return}
+                self.onPose?(pose,time)
             }
         })
     }
@@ -165,7 +209,7 @@ final class VideoSource {
         onStatus?("FILE · "+url.lastPathComponent)
         endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:item,queue:.main) { [weak self,weak player] _ in
             guard let self=self,self.generation==token else { return }
-            self.onHands?([],CACurrentMediaTime()); player?.seek(to:.zero); player?.play()
+            self.onHands?([],[],CACurrentMediaTime());self.onPose?(MotionPose(),CACurrentMediaTime()); player?.seek(to:.zero); player?.play()
         }
         failureObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:item,queue:.main) { [weak self] _ in
             guard let self=self,self.generation==token else { return }; self.onStatus?("Video could not play")

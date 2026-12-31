@@ -1,3 +1,13 @@
+# AirPunch 0.2.4 — Motion Lab
+
+- Original high-resolution macOS Dock and Finder icon with a neon two-finger waveform.
+- Adds Pads, Air String and Hybrid performance modes, a luminous latched string between distinct index fingertips, and continuous pitch mapping to fingertip separation (55–440 Hz).
+- Reconnect by touching again after release or break. Mouse demo supports the tether without a camera; adjustable reach and a timed 15 cm projected-distance calibration are available.
+- Three original procedural loop tones: Sine, FM glass and Dark bass. Smooth pitch and gain controls use native AVAudioEngine playback and varispeed. Existing pad voices remain.
+- Optional 2D body skeleton, full visible hand joints, face outline, eyes, lips, brows and nose overlay, and experimental open/closed eye and mouth indicators. No tongue recognition or trained stick detection yet; measurements are 2D approximations, not depth sensing.
+- Motion Lab is live-only for now; Pads retains Studio session recording/replay, and recording in other modes is blocked to prevent incomplete takes.
+- Watcher 1.2.0, Sparkle distribution, session schema and notarization identity unchanged. Native smoke checks cover string latch, geometry, release, re-arm, oscillator waveforms and icon resource. Mac compilation and actual inference/audio remain acceptance checks.
+
 # AirPunch 0.2.3 — macOS path regression hotfix
 
 - Reproduces the exact six offline test failures reported on the Mac with a symlinked temporary directory.

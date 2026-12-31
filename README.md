@@ -1,6 +1,6 @@
 # AirPunch
 
-Native macOS motion instrument by Sylwester Digital. **v0.2.3 — Studio and signed updates**.
+Native macOS motion instrument by Sylwester Digital. **v0.2.4 — Motion Lab**.
 
 AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. It uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native UI, AVFoundation for source and session video, and AVAudioEngine for polyphonic sound.
 
@@ -13,7 +13,17 @@ AirPunch turns a webcam or local video into a playable surface. A finger is a vi
 
 Ten original procedural voices: kick, click, bell, zap, wood, snare, Reese bass, FM bass, acid stab and metallic hit.
 
-## Session Studio (new)
+## Motion Lab (v0.2.4)
+
+Use **Play mode** to choose Pads (existing instrument), Air String (continuous synth) or Hybrid (both). In Air String or Hybrid, bring two index fingertips from distinct tracked hands together. A luminous line forms; move the fingertips apart to lower its pitch from 440 Hz toward 55 Hz. Beyond Reach the line breaks and the oscillator fades out; touch again to reconnect. Lost hand tracking also releases the oscillator. Choose Sine, FM glass, or Dark bass. The master Output control affects all sounds.
+
+Reach is measured in fractions of the short image edge, not absolute centimeters. Click **Calibrate 15 cm**, then hold index fingertips about 15 cm apart, at the intended playing depth, until the three-second countdown ends. This calibrates the screen-space break threshold for that camera framing. Recalibrate after moving toward/away from the camera or changing framing. The Reach slider is also directly adjustable, and shows the threshold as a percentage. Mouse demo uses a fixed center fingertip and the moving mouse as a second finger, so no camera is required to test the string.
+
+Enable **Skeleton + face** to overlay visible 2D body joints, full hand joint chains, eye outlines, lips, eyebrows and nose. The most prominent detected face shows coarse eye open/closed and mouth open/closed estimates based on landmark geometry. These are experimental thresholds; not every visible face/landmark is detected. No tongue or gaze classifier is included. Body/face results run on an optional separately throttled Vision queue; hand pads can run without it.
+
+Air String and Hybrid are live-only for now: Studio still records and replays the existing pad-event sessions. Switch to Pads before recording. Future session schema work will store continuous parameter tracks and gesture link events. All inference and audio generation occur locally. Absolute depth and real stick-tip recognition are not part of this version.
+
+## Session Studio
 
 Open **Session…** in the main window. In Studio:
 
@@ -31,8 +41,10 @@ Raw video and synthesized event playback share a monotonic session timeline, but
 ## Roadmap
 
 - v0.2.0: recording, session files, Studio event timeline, transport, initial metronome and quantization, additional synth voices.
+- v0.2.4: native Dock icon, skeleton/face diagnostic overlay, Air String and Hybrid live performance modes.
 - v0.3.0: imported backing audio, tempo calibration, loop and count-in, deeper timeline editing and sample-accurate scheduling.
-- v0.4.0: expanded procedural synthesis and modulation parameters.
+- v0.4.0: gesture mapping, continuous automation recording, expanded procedural synthesis and modulation parameters.
+- Model Lab: capture and annotate examples, import trained Core ML object detectors, track percussion-stick endpoints, add custom gestures such as tongue-out; optional depth-aware input.
 - v0.5.0: detachable reactive Metal shader output and performance mapping.
 - v0.6.0: MIDI and synchronized audiovisual export.
 

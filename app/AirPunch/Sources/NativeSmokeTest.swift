@@ -51,8 +51,12 @@ func runSelfTest() throws {
     try check(renderer.aspect==2,"Renderer aspect")
     let rect=videoRect(in:CGRect(x:0,y:0,width:100,height:100),aspect:2)
     try check(rect==CGRect(x:0,y:25,width:100,height:50),"Letterboxing")
+    try motionChecks(format:fmt)
+    guard let icon=Bundle.main.url(forResource:"AirPunch",withExtension:"icns"),NSImage(contentsOf:icon) != nil else {
+        throw CheckFailure(message:"Native Dock icon is missing or unreadable")
+    }
     try sessionChecks()
-    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, and video encoding checks passed")
+    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers and Dock icon checks passed")
 }
 
 
@@ -121,4 +125,47 @@ private func sessionChecks() throws {
     try SessionPackage.save(d,video:recorder.url,to:fullPackage)
     let (full,fullVideo)=try SessionPackage.load(fullPackage)
     try check(full.video==info && fullVideo != nil,"Video package round-trip")
+}
+
+private func motionChecks(format:AVAudioFormat) throws {
+    let gesture=StringGesture()
+    gesture.reach=0.25
+    func tip(_ hand:Int,_ x:Double,_ finger:Finger = .index)->Stick {
+        Stick(id:StickID(hand:hand,finger:finger),tip:Point(x:x,y:0.5),base:Point(x:x,y:0.55))
+    }
+    func pair(_ x:Double)->[Stick] {[tip(1,0.5),tip(2,x)]}
+    try check(gesture.update(pair(0.65),aspect:1)==nil,"Separated fingertips must not create a string")
+    try check(gesture.update([tip(1,0.5),tip(1,0.51,.middle)],aspect:1)==nil,"Require two distinct index fingers")
+    guard let near=gesture.update(pair(0.51),aspect:1) else{throw CheckFailure(message:"Index contact must create a string")}
+    try check(near.frequency>=439.9,"Contact pitch")
+    guard let far=gesture.update(Array(pair(0.65).reversed()),aspect:1) else{throw CheckFailure(message:"String latch persists when fingers separate")}
+    try check(far.frequency<near.frequency && far.frequency>55,"Stretch lowers pitch without dropping link")
+    try check(gesture.update(pair(0.76),aspect:1)==nil,"Exceeding reach breaks the string")
+    try check(gesture.update(pair(0.65),aspect:1)==nil,"Broken string must not automatically reattach at distance")
+    try check(gesture.update(pair(0.51),aspect:1) != nil,"Retouch recreates string")
+    try check(gesture.update([tip(1,0.5)],aspect:1)==nil,"Occlusion releases string")
+    try check(gesture.update(pair(0.65),aspect:1)==nil,"Reacquisition at distance stays silent")
+    try check(gesture.update(pair(0.52),aspect:2)==nil,"Contact needs aspect-correct distance")
+    try check(gesture.update(pair(0.51),aspect:2) != nil,"Aspect-correct contact")
+    try check(gesture.update([tip(1,0.5),tip(3,0.51)],aspect:2)==nil,"Hand identity change releases link")
+    gesture.reset()
+    try check(gesture.update(pair(0.51),aspect:1) != nil,"Reset allows a new touch")
+    gesture.reach=0.20
+    try check(gesture.link==nil,"Recalibration releases link")
+    for tone in StringTone.allCases {
+        let b=Synth.makeString(tone,format:format)
+        let samples=b.floatChannelData![0]
+        var peak:Float=0
+        for i in 0..<Int(b.frameLength) {
+            try check(samples[i].isFinite && abs(samples[i])<=0.71,"Invalid sustained waveform")
+            peak=max(peak,abs(samples[i]))
+        }
+        try check(peak>0.1 && abs(samples[0])<0.001 && abs(samples[Int(b.frameLength)-1])<0.1,"Periodic oscillator loop")
+    }
+    var pose=MotionPose()
+    pose.body=[[Point(x:0.2,y:0.3),Point(x:0.4,y:0.5)]]
+    pose.leftEye=0.1;pose.rightEye=0.3;pose.mouth=0.5
+    let mirrored=pose.mirrored()
+    try check(abs(mirrored.body[0][0].x-0.8)<1e-9 && mirrored.leftEye==pose.leftEye,"Mirror geometry without renaming eyes")
+    try check(pose.summary.contains("L CLOSED") && pose.summary.contains("R OPEN") && pose.summary.contains("MOUTH OPEN"),"Face-state summary")
 }

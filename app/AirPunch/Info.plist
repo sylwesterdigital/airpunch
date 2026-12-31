@@ -5,6 +5,7 @@
   <key>CFBundleDevelopmentRegion</key><string>$(DEVELOPMENT_LANGUAGE)</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleIconFile</key><string>AirPunch.icns</string>
   <key>CFBundleName</key><string>AirPunch</string>
   <key>CFBundleDisplayName</key><string>AirPunch</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -15,7 +16,7 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSCameraUsageDescription</key><string>Track hands in the selected video camera to trigger AirPunch sound pads.</string>
+  <key>NSCameraUsageDescription</key><string>Track hands, body and facial landmarks locally in the selected video source for motion-controlled sounds.</string>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>
   <key>UTExportedTypeDeclarations</key>
   <array>

@@ -13,6 +13,10 @@ func padColor(_ pad: Pad) -> NSColor { padColors[(pad.color % padColors.count + 
 final class Stage: NSView {
     var pads: [Pad] = [] { didSet { needsDisplay=true } }
     var sticks: [Stick] = [] { didSet { needsDisplay=true } }
+    var mode:PlayMode = .pads {didSet{needsDisplay=true}}
+    var link:StringLink? {didSet{needsDisplay=true}}
+    var pose:MotionPose? {didSet{needsDisplay=true}}
+    var handBones:[[Point]]=[] {didSet{needsDisplay=true}}
     var aspect = 16.0/9.0 { didSet { needsDisplay=true } }
     var hasVideo = false { didSet { needsDisplay=true } }
     var selected: UUID? { didSet { needsDisplay=true } }
@@ -60,10 +64,37 @@ final class Stage: NSView {
             for i in 1..<8 { let y=rect.minY+rect.height*CGFloat(i)/8; grid.move(to:CGPoint(x:rect.minX,y:y)); grid.line(to:CGPoint(x:rect.maxX,y:y)) }
             grid.stroke()
             text("CHOOSE A VIDEO SOURCE",at:CGPoint(x:rect.midX,y:rect.minY+24),color:.white.withAlphaComponent(0.64),size:12,center:true)
-            text("or enable Mouse demo to test pads",at:CGPoint(x:rect.midX,y:rect.minY+45),color:.white.withAlphaComponent(0.43),center:true)
+            text("or enable Mouse demo to play",at:CGPoint(x:rect.midX,y:rect.minY+45),color:.white.withAlphaComponent(0.43),center:true)
         }
+        func drawBones(_ paths:[[Point]],color:NSColor,width:CGFloat,joints:Bool) {
+            color.withAlphaComponent(0.85).setStroke()
+            for points in paths where points.count>1 {
+                let path=NSBezierPath();path.lineWidth=width;path.lineCapStyle = .round
+                path.move(to:viewPoint(points[0]))
+                for p in points.dropFirst(){path.line(to:viewPoint(p))}
+                path.stroke()
+                if joints {
+                    color.setFill()
+                    for p in points {
+                        let v=viewPoint(p)
+                        NSBezierPath(ovalIn:CGRect(x:v.x-2.5,y:v.y-2.5,width:5,height:5)).fill()
+                    }
+                }
+            }
+        }
+        if let pose=pose {
+            drawBones(pose.body,color:NSColor(srgbRed:0.35,green:0.88,blue:1,alpha:1),width:2.4,joints:true)
+            drawBones(pose.face,color:NSColor.systemPink,width:1.6,joints:false)
+            if !pose.face.isEmpty {
+                let top=CGPoint(x:rect.minX+12,y:rect.minY+12)
+                let badgeRect=CGRect(x:top.x-5,y:top.y-4,width:min(rect.width-14,335),height:24)
+                NSColor.black.withAlphaComponent(0.75).setFill();NSBezierPath(roundedRect:badgeRect,xRadius:5,yRadius:5).fill()
+                text(pose.summary,at:top,color:.white,size:10)
+            }
+        }
+        drawBones(handBones,color:NSColor(srgbRed:0.28,green:0.94,blue:0.75,alpha:1),width:1.8,joints:true)
         let now=CACurrentMediaTime()
-        for pad in pads {
+        for pad in pads where mode.usesPads {
             let p=viewPoint(pad.center),r=radius(pad),c=padColor(pad)
             let energy=max(0,1-(now-(flashes[pad.id] ?? -100))/0.28)
             let ring=NSBezierPath(ovalIn:CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2))
@@ -82,13 +113,44 @@ final class Stage: NSView {
             text(label,at:CGPoint(x:p.x,y:p.y+r+7),color:c,size:11,center:true)
         }
         let mappedFingers=Set(pads.compactMap{$0.finger}),any=pads.contains{$0.finger==nil}
-        for stick in sticks where any || mappedFingers.contains(stick.id.finger) || demo {
+        for stick in sticks where (mode.usesPads && (any || mappedFingers.contains(stick.id.finger))) || (mode.usesString && stick.id.finger == .index) || demo {
             let a=viewPoint(stick.base),tip=viewPoint(stick.tip)
             let color=stick.id.hand%2==0 ? NSColor(srgbRed:0.33,green:0.92,blue:1,alpha:1) : NSColor(srgbRed:1,green:0.79,blue:0.43,alpha:1)
             let path=NSBezierPath();path.lineCapStyle = .round;path.move(to:a);path.line(to:tip)
             NSColor.black.withAlphaComponent(0.72).setStroke();path.lineWidth=11;path.stroke()
             color.setStroke();path.lineWidth=6;path.stroke()
             NSColor.white.setFill();NSBezierPath(ovalIn:CGRect(x:tip.x-4,y:tip.y-4,width:8,height:8)).fill()
+        }
+        if mode.usesString {
+            let c=NSColor(srgbRed:0.78,green:1,blue:0.22,alpha:1)
+            let tips=StringGesture.indexes(sticks)
+            for tip in tips {
+                let p=viewPoint(tip.tip)
+                c.withAlphaComponent(0.9).setStroke()
+                let ring=NSBezierPath(ovalIn:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
+                ring.lineWidth=2;ring.stroke()
+            }
+            if let link=link {
+                let a=viewPoint(link.a),b=viewPoint(link.b)
+                let dx=b.x-a.x,dy=b.y-a.y,length=hypot(dx,dy)
+                let nx=length>1 ? -dy/length:0,ny=length>1 ? dx/length:1
+                let wave=NSBezierPath();wave.move(to:a);wave.lineCapStyle = .round
+                let amplitude=min(13.0,length*0.20)
+                for i in 1...40 {
+                    let u=CGFloat(i)/40
+                    let oscillation=sin(u*CGFloat.pi*6+CGFloat(now*12))*sin(u*CGFloat.pi)*amplitude
+                    wave.line(to:CGPoint(x:a.x+dx*u+nx*oscillation,y:a.y+dy*u+ny*oscillation))
+                }
+                for (width,alpha) in [(CGFloat(15),CGFloat(0.12)),(CGFloat(7),CGFloat(0.32)),(CGFloat(2.8),CGFloat(1))] {
+                    c.withAlphaComponent(alpha).setStroke();wave.lineWidth=width;wave.stroke()
+                }
+                let labelPoint=CGPoint(x:(a.x+b.x)/2,y:(a.y+b.y)/2-29)
+                text(String(format:"%.0f HZ",link.frequency),at:labelPoint,color:c,size:13,weight:.bold,center:true)
+            } else if demo && tips.isEmpty {
+                let p=viewPoint(Point(x:0.5,y:0.5))
+                c.setStroke();let marker=NSBezierPath(ovalIn:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
+                marker.lineWidth=2;marker.stroke()
+            }
         }
         NSGraphicsContext.restoreGraphicsState()
     }

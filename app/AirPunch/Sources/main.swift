@@ -31,6 +31,18 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     let source=VideoSource()
     let synth=Synth()
     let hitEngine=HitEngine()
+    let stringGesture=StringGesture()
+    var playMode:PlayMode = .pads
+    var stringTone:StringTone = .sine
+    var calibrationDeadline:Double?
+    var lastPose=0.0
+    let modePopup=NSPopUpButton(frame:.zero,pullsDown:false)
+    let tonePopup=NSPopUpButton(frame:.zero,pullsDown:false)
+    let reachSlider=NSSlider(value:0.25,minValue:0.045,maxValue:0.75,target:nil,action:nil)
+    let reachLabel=label("25%",color:muted,mono:true)
+    let motionLabel=label("",color:accent,weight:.semibold,mono:true)
+    let skeletonButton=NSButton(checkboxWithTitle:"Skeleton + face",target:nil,action:nil)
+    var calibrateButton:NSButton!
     let studio=SessionStudio()
     let sessionBadge=label("STUDIO",color:muted,weight:.semibold,mono:true)
     var captureControls:[NSControl]=[]
@@ -122,17 +134,21 @@ final class AirPunch: NSObject, NSApplicationDelegate {
            Set(saved.map{$0.id}).count==saved.count,
            saved.allSatisfy({$0.radius.isFinite && $0.radius>=0.035 && $0.radius<=0.20 && (0...1).contains($0.center.x) && (0...1).contains($0.center.y)}) { pads=saved }
         selected=pads.first?.id
-        window=NSWindow(contentRect:NSRect(x:0,y:0,width:1280,height:800),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.title="AirPunch — Motion Instrument";window.minSize=NSSize(width:1020,height:780)
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:1280,height:840),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window.title="AirPunch — Motion Instrument";window.minSize=NSSize(width:1060,height:810)
         window.backgroundColor=background;window.center()
         buildUI()
         source.onFrame={ [weak self] buffer,time in
             guard let self=self else{return}; self.renderer.setImage(buffer)
-            if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset() }
+            if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset();self.resetString() }
             self.stage.aspect=self.renderer.aspect; self.stage.hasVideo=true
             self.studio.recordFrame(buffer,time:time)
         }
-        source.onHands={ [weak self] sticks,time in self?.receive(sticks,time:time) }
+        source.onHands={ [weak self] sticks,bones,time in self?.receive(sticks,bones:bones,time:time) }
+        source.onPose={ [weak self] pose,time in
+            guard let self=self,!self.demo,self.source.poseEnabled,CACurrentMediaTime()-time<0.8 else{return}
+            self.stage.pose=self.mirror ? pose.mirrored():pose;self.lastPose=time
+        }
         source.onStatus={ [weak self] s in self?.setStatus(s) }
         stage.onSelect={ [weak self] id in self?.select(id) }
         stage.onMove={ [weak self] id,p in
@@ -142,6 +158,11 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         stage.onMouse={ [weak self] p in self?.mouse(p) }
         studio.onCapture={ [weak self] in
             guard let self=self else {return SessionData(source:"No source",mirrored:false,aspect:16.0/9.0,pads:Pad.defaults)}
+            guard self.playMode == .pads else {
+                let alert=NSAlert();alert.messageText="Air String is live-only"
+                alert.informativeText="Choose Pads in Play mode to record. Continuous oscillator automation is not yet stored in Studio sessions."
+                alert.runModal();return nil
+            }
             self.editButton.state = .off;self.toggleEdit();self.hitEngine.reset()
             return SessionData(source:self.statusLabel.stringValue,mirrored:self.mirror,aspect:self.stage.aspect,pads:self.pads)
         }
@@ -155,7 +176,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             self.sessionBadge.toolTip=text
             for control in self.captureControls {control.isEnabled = !locked}
             self.removeButton.isEnabled = !locked && self.pads.count>1
-            self.hitEngine.reset()
+            self.hitEngine.reset();self.resetString();self.calibrationDeadline=nil;self.refreshModeControls()
         }
         do { try synth.start() } catch { audioStatus=" · Audio unavailable";setStatus("NO SOURCE") }
         refreshDevices();refreshMapping();updateStage();refreshTelemetry()
@@ -190,7 +211,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     func buildUI() {
         let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
         let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.2"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.4"
         let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Session…",#selector(showStudio))],spacing:14)
         let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
         sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
@@ -199,6 +220,16 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         demoButton.target=self;demoButton.action=#selector(toggleDemo)
         editButton.target=self;editButton.action=#selector(toggleEdit)
         let toolbar=stack(.horizontal,[label("INPUT",color:muted,weight:.semibold,mono:true),sourcePopup,cameraRefresh,spacer(),mirrorButton,demoButton,editButton],spacing:12)
+        modePopup.addItems(withTitles:PlayMode.allCases.map{$0.title});modePopup.target=self;modePopup.action=#selector(modeChanged)
+        tonePopup.addItems(withTitles:StringTone.allCases.map{$0.title});tonePopup.target=self;tonePopup.action=#selector(toneChanged)
+        reachSlider.target=self;reachSlider.action=#selector(reachChanged);reachSlider.isContinuous=true
+        reachSlider.widthAnchor.constraint(equalToConstant:100).isActive=true
+        reachLabel.widthAnchor.constraint(equalToConstant:42).isActive=true
+        calibrateButton=button("Calibrate 15 cm",#selector(calibrateReach))
+        calibrateButton.toolTip="After clicking, hold index fingertips 15 cm apart at playing depth for 3 seconds."
+        skeletonButton.target=self;skeletonButton.action=#selector(toggleSkeleton)
+        let motionBar=stack(.horizontal,[label("PLAY MODE",color:muted,weight:.semibold,mono:true),modePopup,
+            label("Tone",color:muted),tonePopup,label("Reach",color:muted),reachSlider,reachLabel,calibrateButton,spacer(),skeletonButton],spacing:9)
         let stageBox=NSView();stageBox.wantsLayer=true;stageBox.layer?.backgroundColor=NSColor.black.cgColor
         stageBox.layer?.cornerRadius=9;stageBox.layer?.masksToBounds=true
         for v in [renderer.view as NSView,stage as NSView] {
@@ -206,7 +237,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo:stageBox.leadingAnchor),v.trailingAnchor.constraint(equalTo:stageBox.trailingAnchor),
                 v.topAnchor.constraint(equalTo:stageBox.topAnchor),v.bottomAnchor.constraint(equalTo:stageBox.bottomAnchor)])
         }
-        let stageInfo=stack(.horizontal,[statusLabel,spacer(),label("METAL  /  VISION",color:accent,weight:.medium,mono:true)])
+        let stageInfo=stack(.horizontal,[statusLabel,spacer(),motionLabel,label("METAL / VISION",color:accent,weight:.medium,mono:true)])
         let side=NSView();side.wantsLayer=true;side.layer?.cornerRadius=9
         side.layer?.backgroundColor=NSColor(srgbRed:0.072,green:0.101,blue:0.128,alpha:1).cgColor
         let stats=stack(.horizontal,[stack(.vertical,[label("TOTAL HITS",color:muted,weight:.medium,mono:true),countLabel],spacing:3),spacer(),
@@ -228,7 +259,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         volumeSlider.target=self;volumeSlider.action=#selector(volumeChanged)
         previewButton=button("Audition",#selector(audition));removeButton=button("− Remove",#selector(removePad))
         let addButton=button("+ Add",#selector(addPad))
-        captureControls=[sourcePopup,cameraRefresh,mirrorButton,demoButton,editButton,selectPopup,voicePopup,fingerPopup,sizeSlider,addButton,removeButton]
+        captureControls=[sourcePopup,cameraRefresh,mirrorButton,demoButton,editButton,selectPopup,voicePopup,fingerPopup,sizeSlider,addButton,removeButton,modePopup,tonePopup,reachSlider,calibrateButton,skeletonButton]
         let controls=[stack(.horizontal,[label("Pad",color:muted),spacer(),selectPopup]),stack(.horizontal,[label("Sound",color:muted),spacer(),voicePopup]),
                       stack(.horizontal,[label("Finger",color:muted),spacer(),fingerPopup]),
                       stack(.horizontal,[label("Radius",color:muted),sizeSlider]),
@@ -243,11 +274,12 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         NSLayoutConstraint.activate([sideStack.leadingAnchor.constraint(equalTo:side.leadingAnchor,constant:16),
             sideStack.trailingAnchor.constraint(equalTo:side.trailingAnchor,constant:-16),sideStack.topAnchor.constraint(equalTo:side.topAnchor,constant:16),
             sideStack.bottomAnchor.constraint(lessThanOrEqualTo:side.bottomAnchor,constant:-12)])
-        for v in [header,toolbar,stageBox,stageInfo,side,hint] {root.addSubview(v);v.translatesAutoresizingMaskIntoConstraints=false}
+        for v in [header,toolbar,motionBar,stageBox,stageInfo,side,hint] {root.addSubview(v);v.translatesAutoresizingMaskIntoConstraints=false}
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo:root.leadingAnchor,constant:22),header.trailingAnchor.constraint(equalTo:root.trailingAnchor,constant:-22),header.topAnchor.constraint(equalTo:root.topAnchor,constant:16),
             toolbar.leadingAnchor.constraint(equalTo:header.leadingAnchor),toolbar.trailingAnchor.constraint(equalTo:header.trailingAnchor),toolbar.topAnchor.constraint(equalTo:header.bottomAnchor,constant:15),
-            stageBox.leadingAnchor.constraint(equalTo:header.leadingAnchor),stageBox.topAnchor.constraint(equalTo:toolbar.bottomAnchor,constant:14),
+            motionBar.leadingAnchor.constraint(equalTo:header.leadingAnchor),motionBar.trailingAnchor.constraint(equalTo:header.trailingAnchor),motionBar.topAnchor.constraint(equalTo:toolbar.bottomAnchor,constant:8),
+            stageBox.leadingAnchor.constraint(equalTo:header.leadingAnchor),stageBox.topAnchor.constraint(equalTo:motionBar.bottomAnchor,constant:12),
             side.leadingAnchor.constraint(equalTo:stageBox.trailingAnchor,constant:14),side.trailingAnchor.constraint(equalTo:header.trailingAnchor),side.topAnchor.constraint(equalTo:stageBox.topAnchor),
             side.widthAnchor.constraint(equalToConstant:322),
             stageInfo.topAnchor.constraint(equalTo:stageBox.bottomAnchor,constant:8),stageInfo.leadingAnchor.constraint(equalTo:stageBox.leadingAnchor),stageInfo.trailingAnchor.constraint(equalTo:stageBox.trailingAnchor),
@@ -255,6 +287,60 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             hint.bottomAnchor.constraint(equalTo:root.bottomAnchor,constant:-18),side.bottomAnchor.constraint(equalTo:hint.bottomAnchor)])
         sourcePopup.widthAnchor.constraint(greaterThanOrEqualToConstant:200).isActive=true
         statusLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        motionLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        refreshModeControls()
+    }
+    func refreshModeControls() {
+        let available = !studio.locked
+        tonePopup.isEnabled=available && playMode.usesString
+        reachSlider.isEnabled=available && playMode.usesString
+        calibrateButton?.isEnabled=available && playMode.usesString && !demo && !studio.isPlaying
+        editButton.isEnabled=available && playMode.usesPads
+        if !playMode.usesString {motionLabel.stringValue=""}
+        updateHint()
+    }
+    func updateHint() {
+        if edit {hint.stringValue="Drag circles to position them. Disable Edit pads to play."}
+        else if playMode.usesString {
+            hint.stringValue=demo ? "Mouse demo: touch the center point, then pull away to stretch or break the string." :
+                "Touch index fingertips to create a string. Stretch to change pitch; exceed Reach to break. Live only."
+        } else {hint.stringValue="Move a fingertip across a ring to trigger its sound."}
+    }
+    func resetString() {
+        stringGesture.reset();stage.link=nil;synth.setString(nil,tone:stringTone)
+        motionLabel.stringValue=playMode.usesString ? "TOUCH TO LINK":""
+    }
+    @objc func modeChanged() {
+        guard !studio.locked,let mode=PlayMode(rawValue:modePopup.indexOfSelectedItem) else{return}
+        playMode=mode;stage.mode=mode;calibrationDeadline=nil
+        if !mode.usesPads {edit=false;editButton.state = .off;stage.editing=false}
+        hitEngine.reset();resetString();mousePrevious=nil;stage.sticks=[];refreshModeControls()
+    }
+    @objc func toneChanged() {
+        guard !studio.locked,let tone=StringTone(rawValue:tonePopup.indexOfSelectedItem) else{return}
+        stringTone=tone;synth.setString(stage.link?.frequency,tone:tone)
+    }
+    @objc func reachChanged() {
+        guard !studio.locked else{return}
+        calibrationDeadline=nil
+        stringGesture.reach=reachSlider.doubleValue
+        reachLabel.stringValue=String(format:"%.0f%%",reachSlider.doubleValue*100);resetString()
+    }
+    @objc func calibrateReach() {
+        guard playMode.usesString,!demo,!studio.locked,!studio.isPlaying else{return}
+        resetString();calibrationDeadline=CACurrentMediaTime()+3
+    }
+    @objc func toggleSkeleton() {
+        source.poseEnabled=skeletonButton.state == .on
+        stage.pose=nil;stage.handBones=[];lastPose=0
+    }
+    func updateString(_ sticks:[Stick]) {
+        guard playMode.usesString,!edit,!studio.isPlaying,!studio.locked,calibrationDeadline==nil else{resetString();return}
+        let link=stringGesture.update(sticks,aspect:stage.aspect)
+        stage.link=link;synth.setString(link?.frequency,tone:stringTone)
+        if let link=link {
+            motionLabel.stringValue=String(format:"LINKED · %.0f HZ",link.frequency)
+        } else {motionLabel.stringValue="TOUCH TO LINK"}
     }
     func setStatus(_ value:String) { statusLabel.stringValue=value+audioStatus }
     func refreshDevices() {
@@ -266,6 +352,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     @objc func refreshDevicesAction() { guard !studio.locked else{return};clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
     func clearSource() {
         renderer.setImage(nil);stage.hasVideo=false;stage.aspect=renderer.aspect;rawSticks=[];stage.sticks=[];lastTracking=0;hitEngine.reset()
+        stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;resetString()
     }
     @objc func sourceChanged() {
         guard !studio.locked else{return}
@@ -281,37 +368,45 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     func setMirror(_ value:Bool) {
         mirror=value;mirrorButton.state=value ? .on : .off
         renderer.mirrored=value;renderer.view.needsDisplay=true
-        hitEngine.reset();stage.sticks=[];rawSticks=[]
+        hitEngine.reset();stage.sticks=[];rawSticks=[];stage.pose=nil;stage.handBones=[];lastPose=0
+        calibrationDeadline=nil;resetString()
     }
     @objc func toggleMirror() { guard !studio.locked else{return};setMirror(mirrorButton.state == .on) }
     @objc func toggleEdit() {
         guard !studio.locked else{return}
-        edit=editButton.state == .on;stage.editing=edit;hitEngine.reset();mousePrevious=nil
-        hint.stringValue=edit ? "Drag circles on the video to position them. Disable Edit pads to play." : "Move a fingertip across a ring to trigger its sound."
+        edit=playMode.usesPads && editButton.state == .on;editButton.state=edit ? .on:.off
+        stage.editing=edit;hitEngine.reset();mousePrevious=nil;resetString();updateHint()
     }
     @objc func toggleDemo() {
         guard !studio.locked else{return}
         demo=demoButton.state == .on;stage.demo=demo;stage.sticks=[];mousePrevious=nil;hitEngine.reset()
+        stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;resetString();refreshModeControls()
     }
-    func receive(_ sticks:[Stick],time:Double) {
-        rawSticks=sticks;lastTracking=CACurrentMediaTime()
+    func receive(_ sticks:[Stick],bones:[[Point]],time:Double) {
+        guard CACurrentMediaTime()-time<0.45 else{return}
+        rawSticks=sticks;lastTracking=time
         if demo { return }
         let display=sticks.map { s -> Stick in
             if !mirror { return s }
             return Stick(id:s.id,tip:Point(x:1-s.tip.x,y:s.tip.y),base:Point(x:1-s.base.x,y:s.base.y))
         }
         stage.sticks=display
+        stage.handBones=source.poseEnabled ? (mirror ? bones.map{$0.map{Point(x:1-$0.x,y:$0.y)}}:bones):[]
         studio.recordHands(display,time:time)
-        if !edit && !studio.isPlaying { strike(hitEngine.update(sticks:display,pads:pads,time:time,aspect:stage.aspect)) }
+        updateString(display)
+        if playMode.usesPads && !edit && !studio.isPlaying { strike(hitEngine.update(sticks:display,pads:pads,time:time,aspect:stage.aspect)) }
     }
     func mouse(_ point:Point?) {
         guard demo,!edit else{return}
-        guard let p=point else{stage.sticks=[];hitEngine.reset();mousePrevious=nil;studio.recordHands([],time:CACurrentMediaTime());return}
+        guard let p=point else{stage.sticks=[];hitEngine.reset();mousePrevious=nil;resetString();studio.recordHands([],time:CACurrentMediaTime());return}
         let old=mousePrevious ?? Point(x:p.x,y:p.y+0.06);mousePrevious=p
         let stick=Stick(id:StickID(hand:99,finger:.index),tip:p,base:old)
-        stage.sticks=[stick]
+        let anchor=Point(x:0.5,y:0.5)
+        let fixed=Stick(id:StickID(hand:98,finger:.index),tip:anchor,base:Point(x:anchor.x,y:anchor.y+0.05))
+        stage.sticks=playMode.usesString ? [fixed,stick]:[stick]
         studio.recordHands([stick],time:CACurrentMediaTime())
-        guard !studio.isPlaying else{return}
+        updateString(stage.sticks)
+        guard playMode.usesPads,!studio.isPlaying else{return}
         // Mouse demo tests every pad regardless of its assigned finger.
         let all=pads.map{ pad -> Pad in var p=pad;p.finger=nil;return p }
         strike(hitEngine.update(sticks:[stick],pads:all,time:CACurrentMediaTime(),aspect:stage.aspect))
@@ -330,10 +425,27 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         if !hits.isEmpty { refreshTelemetry() }
     }
     func tick() {
-        if !demo && lastTracking>0 && CACurrentMediaTime()-lastTracking>0.35 {
-            stage.sticks=[];rawSticks=[];lastTracking=0;hitEngine.reset()
-            studio.recordHands([],time:CACurrentMediaTime())
+        let now=CACurrentMediaTime()
+        if !demo && lastTracking>0 && now-lastTracking>0.45 {
+            stage.sticks=[];rawSticks=[];lastTracking=0;hitEngine.reset();stage.handBones=[];resetString()
+            studio.recordHands([],time:now)
         }
+        if lastPose>0 && now-lastPose>0.9 {stage.pose=nil;lastPose=0}
+        if let deadline=calibrationDeadline {
+            if now<deadline {
+                motionLabel.stringValue="HOLD 15 CM · "+String(Int(ceil(deadline-now)))
+            } else {
+                calibrationDeadline=nil
+                if lastTracking>0 && now-lastTracking<0.3,
+                   let d=StringGesture.distance(rawSticks,aspect:stage.aspect),(0.045...0.75).contains(d) {
+                    stringGesture.reach=d;reachSlider.doubleValue=d
+                    reachLabel.stringValue=String(format:"%.0f%%",d*100)
+                    resetString();hint.stringValue="Calibrated to the current 15 cm separation. Keep the same depth."
+                } else {resetString();hint.stringValue="Calibration failed: show both index fingertips, held 15 cm apart."}
+            }
+        }
+        synth.tickString()
+        if stage.link != nil {stage.needsDisplay=true}
         let elapsed=max(0,Int(CACurrentMediaTime()-started))
         timeLabel.stringValue=String(format:"%02d:%02d",elapsed/60,elapsed%60)
         trackLabel.stringValue=demo ? "MOUSE DEMO" : "\(Set(rawSticks.map{$0.id.hand}).count) HANDS  ·  \(rawSticks.count) TIPS"
@@ -367,7 +479,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         hitEngine.reset();updateStage();save();refreshTelemetry()
     }
     @objc func addPad() {
-        guard !studio.locked,pads.count<12 else{return}
+        guard playMode.usesPads,!studio.locked,pads.count<12 else{return}
         let number=(1...99).first{n in !pads.contains{$0.name=="PAD \(n)"}} ?? 99
         let p=Pad(name:"PAD \(number)",center:Point(x:0.5,y:0.72),radius:0.075,voice:Voice.allCases[pads.count%Voice.allCases.count],color:pads.count)
         pads.append(p);selected=p.id;editButton.state = .on;toggleEdit();refreshMapping();updateStage();save()

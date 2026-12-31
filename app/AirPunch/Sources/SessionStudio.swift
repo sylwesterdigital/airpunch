@@ -25,7 +25,7 @@ final class SessionStudio: NSObject, NSWindowDelegate {
     private var lastResync=0.0
     private var timer:Timer?
     private var window:NSWindow?
-    var onCapture:(()->SessionData)?
+    var onCapture:(()->SessionData?)?
     var onReplay:((Voice,Double)->Void)?
     var onStopAudio:(()->Void)?
     var onState:((String,Bool,Bool)->Void)?
