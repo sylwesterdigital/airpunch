@@ -21,6 +21,8 @@ final class GazeCanvas:NSView {
     var heat:[UInt32:NSImage]=[:] {didSet{needsDisplay=true}}
     var showHeat=true {didSet{needsDisplay=true}}
     var showTrail=true {didSet{needsDisplay=true}}
+    var showVerification=false {didSet{needsDisplay=true}}
+    var verification:[GazeValidationTarget]=[] {didSet{needsDisplay=true}}
     var current:GazeSample? {didSet{needsDisplay=true}}
     var trail:[GazeSample]=[] {didSet{needsDisplay=true}}
     override var isFlipped:Bool {true}
@@ -74,6 +76,24 @@ final class GazeCanvas:NSView {
             let border=NSBezierPath(rect:r);border.lineWidth=1.5;border.stroke()
             gazeText(d.name,CGPoint(x:r.minX+3,y:max(0,r.minY-19)),muted,10)
         }
+        if showVerification,!verification.isEmpty {
+            for v in verification {
+                let target=point(v.target)
+                if let measured=v.predicted {
+                    // This is only a visualization of the independent check;
+                    // an out-of-screen estimate is never turned into heat.
+                    let edge=Point(x:max(0,min(1,measured.x)),y:max(0,min(1,measured.y)))
+                    let result=point(edge)
+                    let line=NSBezierPath();line.move(to:target);line.line(to:result)
+                    NSColor.systemOrange.withAlphaComponent(0.8).setStroke();line.lineWidth=1.5;line.stroke()
+                    NSColor.systemOrange.setFill();NSBezierPath(ovalIn:CGRect(x:result.x-4,y:result.y-4,width:8,height:8)).fill()
+                }
+                NSColor.white.setStroke()
+                let ring=NSBezierPath(ovalIn:CGRect(x:target.x-7,y:target.y-7,width:14,height:14))
+                ring.lineWidth=1.7;ring.stroke()
+            }
+            gazeText("ACCURACY CHECK  ·  WHITE TARGET / ORANGE ESTIMATE",CGPoint(x:12,y:bounds.maxY-18),ink,10,.semibold)
+        }
         if showTrail,!trail.isEmpty {
             let path=NSBezierPath();path.lineWidth=2
             var previous:GazeSample?
@@ -88,7 +108,8 @@ final class GazeCanvas:NSView {
         }
         if let s=current {
             let c=gazeStateColor(s.state)
-            let stateText=s.state.title+(s.quality == .headOnly ? " · HEAD ONLY":(s.quality == .pupils ? " · PUPILS + HEAD":""))
+            let detail=s.quality == .headOnly ? " · HEAD ONLY":(s.quality == .pupils ? (s.observation?.imageRefined==true ? " · IMAGE EYES":" · LANDMARK EYES"):"")
+            let stateText=s.state.title+detail
             let badge=NSRect(x:8,y:6,width:min(bounds.width-16,390),height:27)
             NSColor.black.withAlphaComponent(0.83).setFill();NSBezierPath(roundedRect:badge,xRadius:5,yRadius:5).fill()
             gazeText(stateText,CGPoint(x:badge.minX+8,y:badge.minY+6),c,11,.bold)
@@ -198,13 +219,26 @@ final class GazeTargetView:NSView {
     override var isFlipped:Bool{true}
     override func draw(_ dirtyRect:NSRect) {
         NSColor(srgbRed:0.035,green:0.05,blue:0.065,alpha:1).setFill();NSBezierPath(rect:bounds).fill()
-        gazeText(title,CGPoint(x:bounds.midX,y:bounds.height*0.035),ink,18,.bold,center:true)
-        gazeText(detail,CGPoint(x:bounds.midX,y:bounds.height*0.035+28),muted,14,.medium,center:true)
+        // Put instructions on the opposite edge so they never collide with a
+        // top/bottom calibration point. The only moving cue is the target ring.
+        let y=target.y<0.45 ? max(12,bounds.height-99):14
+        gazeText(title,CGPoint(x:bounds.midX,y:y),ink,20,.bold,center:true)
+        gazeText(detail,CGPoint(x:bounds.midX,y:y+29),valid ? accent:.systemOrange,15,.medium,center:true)
+        gazeText("Esc to cancel · no clicking needed",CGPoint(x:bounds.midX,y:y+55),muted,12,.medium,center:true)
         let p=CGPoint(x:target.x*bounds.width,y:target.y*bounds.height)
         let c=valid ? accent:NSColor.systemOrange
-        c.withAlphaComponent(0.16).setFill();NSBezierPath(ovalIn:CGRect(x:p.x-30,y:p.y-30,width:60,height:60)).fill()
-        c.setStroke();let outer=NSBezierPath(ovalIn:CGRect(x:p.x-20,y:p.y-20,width:40,height:40));outer.lineWidth=2;outer.stroke()
-        NSColor.white.setFill();NSBezierPath(ovalIn:CGRect(x:p.x-5,y:p.y-5,width:10,height:10)).fill()
-        c.setFill();NSBezierPath(rect:NSRect(x:bounds.midX-100,y:bounds.maxY-40,width:200*max(0,min(1,progress)),height:4)).fill()
+        c.withAlphaComponent(0.12).setFill();NSBezierPath(ovalIn:CGRect(x:p.x-34,y:p.y-34,width:68,height:68)).fill()
+        c.withAlphaComponent(0.35).setStroke();let outer=NSBezierPath(ovalIn:CGRect(x:p.x-26,y:p.y-26,width:52,height:52));outer.lineWidth=2;outer.stroke()
+        c.setStroke()
+        let filled=Int(max(0,min(1,progress))*32)
+        for i in 0..<filled {
+            let a=Double(i)*2*Double.pi/32-Double.pi/2
+            let b=a+0.12
+            let segment=NSBezierPath()
+            segment.move(to:CGPoint(x:p.x+CGFloat(26*cos(a)),y:p.y+CGFloat(26*sin(a))))
+            segment.line(to:CGPoint(x:p.x+CGFloat(26*cos(b)),y:p.y+CGFloat(26*sin(b))))
+            segment.lineWidth=4;segment.lineCapStyle = .round;segment.stroke()
+        }
+        NSColor.white.setFill();NSBezierPath(ovalIn:CGRect(x:p.x-6,y:p.y-6,width:12,height:12)).fill()
     }
 }

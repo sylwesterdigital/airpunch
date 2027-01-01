@@ -399,6 +399,10 @@ struct MotionPose {
     var rightPupil:Point?
     var leftEyeWidth:Double=0
     var rightEyeWidth:Double=0
+    var gazeImageEnabled=false
+    var leftImageEye:GazeEyeMeasurement?
+    var rightImageEye:GazeEyeMeasurement?
+    var sourceAspect:Double?
     var bodyUpdated=false
     var summary: String {
         func eye(_ value:Double?) -> String {

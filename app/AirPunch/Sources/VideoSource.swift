@@ -89,16 +89,17 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var faceEnabled:Bool
     private var fastFace:Bool
     private var handEnabled:Bool
+    private var preciseGaze:Bool
     private var lastPoseSchedule=0.0
     private var lastBodySchedule=0.0
-    func setTracking(skeleton:Bool,face:Bool,fast:Bool,hands:Bool) {
-        poseLock.lock();poseEnabled=skeleton;faceEnabled=face;fastFace=fast;handEnabled=hands;poseLock.unlock()
+    func setTracking(skeleton:Bool,face:Bool,fast:Bool,hands:Bool,gaze:Bool) {
+        poseLock.lock();poseEnabled=skeleton;faceEnabled=face;fastFace=fast;handEnabled=hands;preciseGaze=gaze;poseLock.unlock()
     }
     let frame: (CVPixelBuffer,Double)->Void
     let hands: ([Stick],[[Point]],Double?,Double)->Void
     let pose: (MotionPose,Double)->Void
-    init(poseEnabled:Bool,faceEnabled:Bool,fastFace:Bool,handEnabled:Bool,frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],[[Point]],Double?,Double)->Void,pose:@escaping(MotionPose,Double)->Void) {
-        self.poseEnabled=poseEnabled;self.faceEnabled=faceEnabled;self.fastFace=fastFace;self.handEnabled=handEnabled;self.frame=frame;self.hands=hands;self.pose=pose
+    init(poseEnabled:Bool,faceEnabled:Bool,fastFace:Bool,handEnabled:Bool,preciseGaze:Bool,frame:@escaping(CVPixelBuffer,Double)->Void,hands:@escaping([Stick],[[Point]],Double?,Double)->Void,pose:@escaping(MotionPose,Double)->Void) {
+        self.poseEnabled=poseEnabled;self.faceEnabled=faceEnabled;self.fastFace=fastFace;self.handEnabled=handEnabled;self.preciseGaze=preciseGaze;self.frame=frame;self.hands=hands;self.pose=pose
     }
     func captureOutput(_ output: AVCaptureOutput,didOutput sampleBuffer: CMSampleBuffer,from connection: AVCaptureConnection) {
         if let buffer=CMSampleBufferGetImageBuffer(sampleBuffer) { accept(buffer) }
@@ -108,6 +109,7 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         frame(buffer,time)
         poseLock.lock()
         let enabled=poseEnabled
+        let wantsGaze=preciseGaze
         let wantsHands=handEnabled || enabled
         let schedulePose=(enabled || faceEnabled) && time-lastPoseSchedule >= (fastFace ? 0.025:0.13)
         let includeBody=enabled && time-lastBodySchedule>=0.13
@@ -124,7 +126,7 @@ private final class FrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             if includeBody {lastBodySchedule=time}
             poseQueue.async { [self] in
                 defer {poseGate.signal()}
-                pose(poseDetector.detect(buffer,includeBody:includeBody),time)
+                pose(poseDetector.detect(buffer,includeBody:includeBody,includeGaze:wantsGaze),time)
             }
         }
     }
@@ -140,7 +142,8 @@ final class VideoSource {
     var faceEnabled=false {didSet{syncTracking()}}
     var fastFace=false {didSet{syncTracking()}}
     var handEnabled=true {didSet{syncTracking()}}
-    private func syncTracking(){sink?.setTracking(skeleton:poseEnabled,face:faceEnabled,fast:fastFace,hands:handEnabled)}
+    var preciseGaze=false {didSet{syncTracking()}}
+    private func syncTracking(){sink?.setTracking(skeleton:poseEnabled,face:faceEnabled,fast:fastFace,hands:handEnabled,gaze:preciseGaze)}
     var onStatus: ((String)->Void)?
     private let cameraQueue = DispatchQueue(label:"airpunch.camera",qos:.userInitiated)
     private var generation = UUID()
@@ -167,7 +170,7 @@ final class VideoSource {
         if let s=session { cameraQueue.async { s.stopRunning() } }; session=nil; sink=nil
     }
     private func makeSink(_ token: UUID) -> FrameSink {
-        FrameSink(poseEnabled:poseEnabled,faceEnabled:faceEnabled,fastFace:fastFace,handEnabled:handEnabled,frame: { [weak self] buffer,time in
+        FrameSink(poseEnabled:poseEnabled,faceEnabled:faceEnabled,fastFace:fastFace,handEnabled:handEnabled,preciseGaze:preciseGaze,frame: { [weak self] buffer,time in
             DispatchQueue.main.async { [weak self] in
                 guard let self=self,self.generation==token else { return }; self.onFrame?(buffer,time)
             }
@@ -196,10 +199,13 @@ final class VideoSource {
                         session.beginConfiguration()
                         do {
                         defer { session.commitConfiguration() }
-                        if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
                         let input=try AVCaptureDeviceInput(device:device)
                         guard session.canAddInput(input) else { throw NSError(domain:"Camera input unavailable",code:1) }
                         session.addInput(input)
+                        // Prefer real eye pixels rather than upsampling a 720p
+                        // image. The camera may offer only the smaller preset.
+                        if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
+                        else if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
                         let out=AVCaptureVideoDataOutput()
                         out.videoSettings=[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,
                                            kCVPixelBufferMetalCompatibilityKey as String:true,

@@ -1,3 +1,22 @@
+# AirPunch 0.2.12 — Refined Gaze universal-build fix
+
+- Addresses the x86_64 Swift compiler type-check timeout reported in the synthetic iris smoke-test closure. Uses explicitly typed Double arithmetic, squared distances and named luminance callbacks. The iris fixture thresholds and all native smoke tests are preserved; no test is skipped.
+- Simplifies similar BGRA pixel-reading arithmetic and synthetic verification expressions without changing the runtime luminance formula, calibration or tracking behavior. Adds a source regression check for the explicit types.
+- Supersedes failed v0.2.11/build 13 with v0.2.12/build 14. Watcher 1.2.0, signing, notarization and Sparkle configuration remain unchanged. Native compilation and camera accuracy still require the target Mac.
+
+# AirPunch 0.2.11 — Refined Gaze build fix
+
+- Fixes the macOS optimized Swift compiler type-check timeout in the CSV writer reported for v0.2.10. Uses explicitly typed string arrays and sequential appends; all 28 CSV columns, their order, values and blank legacy fields are unchanged.
+- Adds a source regression check and native CSV schema/value checks. All refined gaze measurements, calibration, verification, heatmap and study features are unchanged.
+- Supersedes failed v0.2.10/build 12 with v0.2.11/build 13. Watcher 1.2.0, signing and Sparkle configuration are unchanged. Native compilation and camera accuracy must still be verified on the Mac.
+
+# AirPunch 0.2.10 — Refined Gaze Engine
+
+- Camera requests 1080p when supported (720p fallback). Study-only, original-frame visible-light iris measurement uses rectified eye-corner coordinates, masked eye contours, a multi-radius dark-disk contrast fit, eye-pixel resolution and binocular agreement. No pre-trained model or infrared precision claim; unreliable/under-resolved eyes do not silently switch to Vision pupil landmarks.
+- 17-point per-display guided calibration, fresh-frame fixation stability gate, live readiness line, per-target progress ring and five independent check targets per display. Eye-first regularized candidate models selected using whole-training-target cross-validation; verification targets are never fitted. Report actual mean/p90 error and coverage, with optional white-target/orange-estimate overlay. Experimental recordings after poor verification require explicit confirmation.
+- Adaptive fresh-measurement cursor smoothing with raw prediction retained, no interpolation across blinks, display/state changes or missing eye data. Large seating translation/scale changes invalidate the gaze estimate. Head-only estimates remain separately labelled and excluded from default heatmap. New optional JSON/CSV study metadata records confidence, raw and filtered positions and independent verification targets; older packages are readable.
+- Added native synthetic eye-image, BGRA crop, calibration, verification, smoothing and compatibility tests. Offline project checks and archive validation do not replace an Xcode build or real webcam accuracy evaluation. Higher camera resolution may increase capture load; motion modes otherwise unchanged. Watcher 1.2.0, signing, Sparkle and package workflow unchanged.
+
 # AirPunch 0.2.9 — Eye Tracking Pro build fix
 
 - Fixes the macOS AppKit compiler errors reported for v0.2.8: both raw RGBA bitmap initializers explicitly declare non-planar (`isPlanar: false`) pixel layout, matching their interleaved four-byte pixel storage. This also addresses the cascading PNG type-inference error.

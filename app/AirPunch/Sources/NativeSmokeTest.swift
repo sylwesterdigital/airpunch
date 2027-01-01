@@ -52,12 +52,14 @@ func runSelfTest() throws {
     let rect=videoRect(in:CGRect(x:0,y:0,width:100,height:100),aspect:2)
     try check(rect==CGRect(x:0,y:25,width:100,height:50),"Letterboxing")
     try motionChecks(format:fmt)
+    try eyeImageChecks()
+    try refinedGazeChecks()
     try eyeStudyChecks()
     guard let icon=Bundle.main.url(forResource:"AirPunch",withExtension:"icns"),NSImage(contentsOf:icon) != nil else {
         throw CheckFailure(message:"Native Dock icon is missing or unreadable")
     }
     try sessionChecks()
-    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, virtual 3D gaze, mouth bubble cycle, head oval collisions, gaze study calibration, heatmap and package checks, and Dock icon checks passed")
+    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, virtual 3D gaze, mouth bubble cycle, head oval collisions, gaze pixel measurements, independent verification, adaptive gaze filtering, gaze study calibration, heatmap and package checks, and Dock icon checks passed")
 }
 
 
@@ -387,6 +389,210 @@ private func facePlaygroundChecks() throws {
     try check(ball.headOval==nil,"Stale head collider cannot produce phantom bounces")
 }
 
+// Keep all fixture arithmetic explicitly Double. Nested mixed-literal
+// hypot/ternary expressions inside the image closure exceeded the x86_64
+// Swift type-checker's budget in the optimized universal build.
+private func irisFixtureRadiusSquared(px:Int,py:Int,centerX:Double,centerY:Double)->Double {
+    let dx:Double=Double(px)-centerX
+    let dy:Double=Double(py)-centerY
+    let xx:Double=dx*dx
+    let yy:Double=dy*dy
+    return xx+yy
+}
+
+private func eyeImageChecks() throws {
+    // A synthetic eye with an iris whose center moves independently of the
+    // eyelids. This exercises the real Swift pixel kernel, not Vision.
+    let contour:[Point]=[Point(x:20,y:40),Point(x:36,y:29),Point(x:60,y:26),Point(x:84,y:29),
+                         Point(x:100,y:40),Point(x:84,y:51),Point(x:60,y:54),Point(x:36,y:51)]
+    func eye(_ x:Double,_ y:Double)->GazeEyeMeasurement? {
+        let offsetX:Double=x*80.0
+        let offsetY:Double=y*80.0
+        let centerX:Double=60.0+offsetX
+        let centerY:Double=40.0+offsetY
+        let sample:(Int,Int)->Double? = { (px:Int,py:Int) -> Double? in
+            let radiusSquared:Double=irisFixtureRadiusSquared(px:px,py:py,centerX:centerX,centerY:centerY)
+            if radiusSquared<121.0{return 0.12}
+            if radiusSquared<196.0{return 0.36}
+            return 0.78
+        }
+        return GazeEyeImage.locate(contour:contour,luminance:sample)
+    }
+    let leftResult:GazeEyeMeasurement?=eye(-0.19,0.035)
+    let rightResult:GazeEyeMeasurement?=eye(0.19,-0.035)
+    let downResult:GazeEyeMeasurement?=eye(0.05,0.08)
+    let upResult:GazeEyeMeasurement?=eye(0.05,-0.08)
+    guard let left=leftResult,let right=rightResult,let down=downResult,let up=upResult else{
+        throw CheckFailure(message:"Visible eye disk extraction")
+    }
+    try check(left.offset.x < -0.13 && right.offset.x>0.13,"Image detector follows horizontal movement within fixed lids")
+    try check(down.offset.y>0.025 && up.offset.y < -0.025,"Image detector follows vertical movement within fixed lids")
+    try check(left.confidence>=0.48 && right.widthPixels>70,"Eye measurement confidence and native resolution")
+    let flat:(Int,Int)->Double? = { (_:Int,_:Int) -> Double? in return 0.5 }
+    let flatResult:GazeEyeMeasurement?=GazeEyeImage.locate(contour:contour,luminance:flat)
+    try check(flatResult==nil,"Flat/low contrast eye is rejected")
+    let tiny:[Point]=contour.map { (p:Point) -> Point in
+        let x:Double=p.x/8.0
+        let y:Double=p.y/8.0
+        return Point(x:x,y:y)
+    }
+    let tinyResult:GazeEyeMeasurement?=GazeEyeImage.locate(contour:tiny,luminance:flat)
+    try check(tinyResult==nil,"Under-resolved eye is rejected")
+    var raw:CVPixelBuffer?
+    let w=250,h=80
+    try check(CVPixelBufferCreate(kCFAllocatorDefault,w,h,kCVPixelFormatType_32BGRA,nil,&raw)==kCVReturnSuccess,"Synthetic BGRA eye frame")
+    guard let buffer=raw else{throw CheckFailure(message:"Synthetic eye buffer")}
+    try check(CVPixelBufferLockBaseAddress(buffer,[])==kCVReturnSuccess,"Lock eye fixture")
+    if let base=CVPixelBufferGetBaseAddress(buffer) {
+        let data=base.assumingMemoryBound(to:UInt8.self),row=CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<h {
+            for x in 0..<w {
+                let leftRadius:Double=irisFixtureRadiusSquared(px:x,py:y,centerX:44.8,centerY:42.8)
+                let rightRadius:Double=irisFixtureRadiusSquared(px:x,py:y,centerX:205.2,centerY:37.2)
+                let radiusSquared:Double=Swift.min(leftRadius,rightRadius)
+                let value:UInt8
+                if radiusSquared<121.0{value=31}
+                else if radiusSquared<196.0{value=92}
+                else{value=199}
+                let i:Int=y*row+x*4
+                data[i]=value;data[i+1]=value;data[i+2]=value;data[i+3]=255
+            }
+        }
+    }else{CVPixelBufferUnlockBaseAddress(buffer,[]);throw CheckFailure(message:"Eye fixture base address")}
+    CVPixelBufferUnlockBaseAddress(buffer,[])
+    let frameWidth:Double=Double(w)
+    let frameHeight:Double=Double(h)
+    var lhs:[Point]=[]
+    var rhs:[Point]=[]
+    for p in contour {
+        let leftX:Double=p.x/frameWidth
+        let rightPixelX:Double=p.x+130.0
+        let rightX:Double=rightPixelX/frameWidth
+        let normY:Double=p.y/frameHeight
+        lhs.append(Point(x:leftX,y:normY))
+        rhs.append(Point(x:rightX,y:normY))
+    }
+    let measured=GazeEyeImage.measure(buffer,left:lhs,right:rhs)
+    let measuredLeftX:Double=measured.0?.offset.x ?? 0
+    let measuredRightX:Double=measured.1?.offset.x ?? 0
+    try check(measuredLeftX < -0.13 && measuredRightX>0.13,"BGRA stride and top-left eye crop geometry")
+    var pose=MotionPose()
+    pose.gazeImageEnabled=true;pose.faceCenter=Point(x:0.5,y:0.5)
+    pose.faceRadiusX=0.12;pose.faceRadiusY=0.18;pose.leftEye=0.25;pose.rightEye=0.25
+    pose.leftImageEye=left;pose.rightImageEye=left
+    let both=GazeObservation.from(pose,aspect:16.0/9.0)
+    try check(both.full != nil && both.imageRefined==true && (both.pupilX ?? 0)<0,"Binocular image signal is used")
+    pose.rightImageEye=nil
+    let one=GazeObservation.from(pose,aspect:16.0/9.0)
+    try check(one.full==nil && one.head != nil,"Missing eye cannot silently substitute a landmark")
+}
+
+private func refinedGazeChecks() throws {
+    let display=GazeDisplay(id:1,name:"Screen",x:0,y:0,width:1440,height:900)
+    let desk=GazeDesktop([display])
+    func obs(_ p:Point)->GazeObservation {
+        var o=GazeObservation()
+        // Deliberately fixed head. Only the image-measured pupil moves.
+        o.yaw=0;o.pitch=0;o.roll=0;o.headX=0.5;o.headY=0.5;o.faceScale=0.30
+        o.pupilX=(p.x-0.5)*0.40;o.pupilY=(p.y-0.5)*0.22
+        o.imageRefined=true;o.eyeConfidence=0.85;o.leftEyePixels=60;o.rightEyePixels=62
+        return o
+    }
+    let center=Point(x:0.5,y:0.5)
+    var frames=Array(repeating:obs(center),count:9)
+    frames[0].pupilX=0.30
+    try check(GazeCalibrationPoint.make(target:center,observations:frames,requireImage:true) != nil,"Stable median tolerates one bad frame")
+    var unstable:[GazeObservation]=[]
+    for i in 0..<9 {
+        var o=obs(center);o.pupilX=Double(i-4)*0.045;unstable.append(o)
+    }
+    try check(GazeCalibrationPoint.make(target:center,observations:unstable,requireImage:true)==nil,"Unstable fixation is rejected")
+    var points:[GazeCalibrationPoint]=[]
+    for y in [0.08,0.36,0.64,0.92] {
+        for x in [0.08,0.36,0.64,0.92] {
+            let q=Point(x:x,y:y)
+            if let row=GazeCalibrationPoint.make(target:q,observations:Array(repeating:obs(q),count:9),requireImage:true){points.append(row)}
+        }
+    }
+    guard let row=GazeCalibrationPoint.make(target:center,observations:Array(repeating:obs(center),count:9),requireImage:true) else{
+        throw CheckFailure(message:"Center fixation")
+    }
+    points.append(row)
+    guard var model=GazeCalibration.fit(displays:[display],points:points,imageCalibrated:true) else{
+        throw CheckFailure(message:"Image-first regression")
+    }
+    let targets=[Point(x:0.23,y:0.25),Point(x:0.77,y:0.73),Point(x:0.76,y:0.23),Point(x:0.24,y:0.76),Point(x:0.5,y:0.66)]
+    let diagonal=hypot(display.width,display.height)
+    var checks:[GazeValidationTarget]=[]
+    for q in targets {
+        let observation:GazeObservation=obs(q)
+        let prediction:Point?
+        if let vector=observation.full {prediction=model.predictFull(vector)}
+        else{prediction=nil}
+        let item=GazeValidationTarget(target:q,predicted:prediction,displayDiagonal:diagonal,displayID:display.id)
+        checks.append(item)
+    }
+    let verification=GazeValidation.measure(checks,desktop:desk)
+    try check(verification.passed && verification.meanPoints<25,"Unseen synthetic targets measured with head fixed")
+    model.validation=verification
+    var misses:[GazeValidationTarget]=[]
+    for (i,c) in checks.enumerated() {
+        let predicted:Point?
+        if i<2{predicted=nil}
+        else{predicted=Point(x:c.target.x+0.2,y:c.target.y)}
+        let item=GazeValidationTarget(target:c.target,predicted:predicted,displayDiagonal:diagonal,displayID:display.id)
+        misses.append(item)
+    }
+    try check(!GazeValidation.measure(misses,desktop:desk).passed,"Low coverage and wrong gaze cannot pass verification")
+    var allDisplays:[GazeValidationTarget]=checks
+    for c in checks {
+        allDisplays.append(GazeValidationTarget(target:c.target,predicted:nil,displayDiagonal:diagonal,displayID:2))
+    }
+    let multiVerification=GazeValidation.measure(allDisplays,desktop:desk)
+    try check(!multiVerification.passed,"A missing monitor cannot be masked by a good monitor")
+    var weak=obs(center);weak.eyeConfidence=0.2
+    try check(model.estimate(weak,time:0).quality == .headOnly,"Low image confidence excludes measured gaze")
+    var old=obs(center);old.imageRefined=false
+    try check(model.estimate(old,time:0).quality == .headOnly,"A refined calibration never uses legacy pupil data")
+    var shifted=obs(center);shifted.headX=0.8
+    try check(model.estimate(shifted,time:0).state == .uncalibrated,"Large seating change requires recalibration")
+    var filter=GazeMotionFilter()
+    let first=model.estimate(obs(center),time:0)
+    let jitter=model.estimate(obs(Point(x:0.515,y:0.5)),time:0.05)
+    _=filter.apply(first,measurementTime:1,calibration:model)
+    let damped=filter.apply(jitter,measurementTime:1.05,calibration:model)
+    try check((damped.desktop?.x ?? 1)<(jitter.desktop?.x ?? 0) && damped.rawDesktop==jitter.desktop,"Small fresh jitter is smoothed; raw prediction is retained")
+    var csvStudy=EyeStudy(displays:[display],calibration:model)
+    csvStudy.samples=[damped];csvStudy.duration=0.05
+    let csvLines=csvStudy.csv().split(separator:"\n").map{String($0)}
+    try check(csvLines.count==2,"CSV header and gaze sample")
+    let csvHeader=csvLines[0].components(separatedBy:",")
+    let csvRow=csvLines[1].components(separatedBy:",")
+    try check(csvHeader.count==28 && csvRow.count==28,"CSV preserves all 28 columns")
+    try check(csvHeader[22]=="raw_desktop_x" && csvHeader[27]=="image_refined","Raw and image metadata column order")
+    let exportedRaw=Double(csvRow[22]) ?? -1
+    try check(abs(exportedRaw-(jitter.desktop?.x ?? 0))<0.000002,"CSV retains original gaze estimate")
+    try check(csvRow[24]=="0.850000" && csvRow[25]=="60.000000" && csvRow[26]=="62.000000" && csvRow[27]=="1","CSV preserves confidence, pixel widths and refined state")
+
+    let duplicate=filter.apply(jitter,measurementTime:1.05,calibration:model)
+    try check(duplicate.desktop==damped.desktop,"Repeated camera frame does not advance filter")
+    var closed=obs(center);closed.blink=true
+    let blink=filter.apply(model.estimate(closed,time:0.10),measurementTime:1.10,calibration:model)
+    try check(blink.state == .blink && blink.desktop==nil,"Blink clears the filter")
+    let moved=model.estimate(obs(Point(x:0.8,y:0.2)),time:0.15)
+    let reacquired=filter.apply(moved,measurementTime:1.15,calibration:model)
+    try check(reacquired.desktop==moved.desktop,"No interpolation across tracking loss")
+    let data=try JSONEncoder().encode(model)
+    let decoded=try JSONDecoder().decode(GazeCalibration.self,from:data)
+    try check(decoded.validation?.passed==true && decoded.validation?.targets.count==5 && decoded.featureMode==model.featureMode,"Calibration and validation roundtrip")
+    // Old packages had no image metadata, feature-mode or verification keys.
+    var oldModel=try JSONSerialization.jsonObject(with:data) as! [String:Any]
+    oldModel.removeValue(forKey:"featureMode");oldModel.removeValue(forKey:"validation");oldModel.removeValue(forKey:"imageCalibrated")
+    let legacy=try JSONSerialization.data(withJSONObject:oldModel)
+    let decodedLegacy=try JSONDecoder().decode(GazeCalibration.self,from:legacy)
+    try check(decodedLegacy.validation==nil && decodedLegacy.imageCalibrated==nil,"Old study calibration metadata remains readable")
+}
+
 private func eyeStudyChecks() throws {
     // Two dissimilar displays, including a negative Quartz desktop origin.
     let displays=[GazeDisplay(id:1,name:"Left",x:-1000,y:0,width:1000,height:800),
@@ -437,6 +643,11 @@ private func eyeStudyChecks() throws {
     let sum=heat[1]?.bins.reduce(0,+) ?? 0
     try check(sum>0 && (withHead[1]?.bins.reduce(0,+) ?? 0)>sum,"Dwell heat excludes head-only unless explicitly enabled")
     try check(study.csv().contains("desktop_x") && study.csv().contains("keyboard"),"CSV includes time, head, eye and offscreen state")
+    let legacyCSV=study.csv().split(separator:"\n").map{String($0)}
+    for line in legacyCSV.dropFirst() {
+        let columns=line.components(separatedBy:",")
+        try check(columns.count==28 && columns.suffix(6).allSatisfy{$0.isEmpty},"Legacy CSV preserves empty refined metadata columns")
+    }
     let data=try JSONEncoder().encode(study)
     let decoded=try JSONDecoder().decode(EyeStudy.self,from:data)
     try check(decoded.valid() && decoded.samples.count==study.samples.count,"Study JSON roundtrip")

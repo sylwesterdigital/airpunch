@@ -8,9 +8,11 @@ import Foundation
 final class PoseDetector {
     private let body = VNDetectHumanBodyPoseRequest()
     private let face = VNDetectFaceLandmarksRequest()
-    func detect(_ buffer:CVPixelBuffer,includeBody:Bool=true) -> MotionPose {
+    func detect(_ buffer:CVPixelBuffer,includeBody:Bool=true,includeGaze:Bool=false) -> MotionPose {
         var result=MotionPose()
         result.bodyUpdated=includeBody
+        result.gazeImageEnabled=includeGaze
+        result.sourceAspect=Double(CVPixelBufferGetWidth(buffer))/max(1,Double(CVPixelBufferGetHeight(buffer)))
         let handler=VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:])
         do {try handler.perform(includeBody ? [body,face] : [face])} catch {return result}
         if includeBody,let observation=body.results?.first {
@@ -91,6 +93,10 @@ final class PoseDetector {
             result.faceScale=a.distance(to:b,aspect:aspect)
         }
         result.leftEye=ratio(left);result.rightEye=ratio(right);result.mouth=ratio(inner)
+        if includeGaze {
+            let eyes=GazeEyeImage.measure(buffer,left:left,right:right)
+            result.leftImageEye=eyes.0;result.rightImageEye=eyes.1
+        }
         return result
     }
 }

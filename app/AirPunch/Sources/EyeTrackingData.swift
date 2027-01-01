@@ -64,6 +64,11 @@ struct GazeObservation:Codable {
     var rightPupilY:Double?
     var leftEye:Double?
     var rightEye:Double?
+    // Optional, so existing v0.2.8/9 study files still decode.
+    var imageRefined:Bool?
+    var eyeConfidence:Double?
+    var leftEyePixels:Double?
+    var rightEyePixels:Double?
     var blink:Bool=false
     var head:[Double]? {
         guard let yaw=yaw,let pitch=pitch,let roll=roll,let x=headX,let y=headY,let scale=faceScale,scale>0 else{return nil}
@@ -72,10 +77,12 @@ struct GazeObservation:Codable {
     }
     var full:[Double]? {
         guard let head=head,let x=pupilX,let y=pupilY,x.isFinite,y.isFinite,!blink else{return nil}
+        if imageRefined==true && (eyeConfidence ?? 0)<0.48{return nil}
         return head+[x,y]
     }
     static func from(_ p:MotionPose,aspect:Double)->GazeObservation {
         var o=GazeObservation()
+        o.imageRefined=p.gazeImageEnabled
         guard let center=p.faceCenter,p.faceRadiusX>0,p.faceRadiusY>0,aspect>0 else{return o}
         let roll=GazeGeometry.roll(p,aspect:aspect)
         var yaw=0.0,pitch=0.0
@@ -98,13 +105,34 @@ struct GazeObservation:Codable {
                   let sample=GazeGeometry.eyeSample(center:eye,pupil:pupil,width:width,roll:roll,aspect:aspect) else{return nil}
             return sample.offset/width
         }
-        let l=pupil(p.leftEyeCenter,p.leftPupil,p.leftEyeWidth,p.leftEye)
-        let r=pupil(p.rightEyeCenter,p.rightPupil,p.rightEyeWidth,p.rightEye)
-        o.leftPupilX=l?.x;o.leftPupilY=l?.y;o.rightPupilX=r?.x;o.rightPupilY=r?.y
-        let values=[l,r].compactMap{$0}
-        if !values.isEmpty {
-            let mean=values.reduce(MotionVector.zero,+)/Double(values.count)
-            o.pupilX=mean.x;o.pupilY=mean.y
+        if p.gazeImageEnabled {
+            let l=p.leftImageEye,r=p.rightImageEye
+            o.leftEyePixels=l?.widthPixels
+            o.rightEyePixels=r?.widthPixels
+            o.leftPupilX=l?.offset.x;o.leftPupilY=l?.offset.y
+            o.rightPupilX=r?.offset.x;o.rightPupilY=r?.offset.y
+            // Keep the optical feature source constant in calibration and use.
+            // Switching between one eye, two eyes and Vision introduces jumps.
+            if !o.blink,let l=l,let r=r,
+               abs(l.offset.x-r.offset.x)<0.25,abs(l.offset.y-r.offset.y)<0.20 {
+                let confidence=min(l.confidence,r.confidence)
+                o.eyeConfidence=confidence
+                if confidence>=0.48 {
+                    o.pupilX=(l.offset.x+r.offset.x)*0.5
+                    o.pupilY=(l.offset.y+r.offset.y)*0.5
+                }
+            }else{o.eyeConfidence=0}
+        }else{
+            // Legacy landmark path is retained for old diagnostic callers,
+            // but never substituted into a pixel-refined live calibration.
+            let l=pupil(p.leftEyeCenter,p.leftPupil,p.leftEyeWidth,p.leftEye)
+            let r=pupil(p.rightEyeCenter,p.rightPupil,p.rightEyeWidth,p.rightEye)
+            o.leftPupilX=l?.x;o.leftPupilY=l?.y;o.rightPupilX=r?.x;o.rightPupilY=r?.y
+            let values=[l,r].compactMap{$0}
+            if !values.isEmpty {
+                let mean=values.reduce(MotionVector.zero,+)/Double(values.count)
+                o.pupilX=mean.x;o.pupilY=mean.y
+            }
         }
         return o
     }
@@ -120,10 +148,20 @@ struct GazeCalibrationPoint:Codable {
             return values.count%2==0 ? (values[m-1]+values[m])*0.5:values[m]
         }
     }
-    static func make(target:Point,observations:[GazeObservation])->Self? {
+    static func make(target:Point,observations:[GazeObservation],requireImage:Bool=false)->Self? {
         let head=observations.filter{!$0.blink}.compactMap{$0.head}
-        let full=observations.compactMap{$0.full}
+        let full=observations.filter{!requireImage || $0.imageRefined==true}.compactMap{$0.full}
         guard head.count>=6,let h=median(head) else{return nil}
+        if requireImage {
+            guard full.count>=7,Double(full.count)>=Double(observations.count)*0.65,
+                  let center=median(full) else{return nil}
+            // Reject motion/false iris jumps during fixation. Keep the
+            // robust median, not the one frame that happened to look best.
+            let inliers=full.filter{hypot($0[6]-center[6],$0[7]-center[7])<=0.045}
+            guard inliers.count>=7,Double(inliers.count)>=Double(full.count)*0.72,
+                  let stable=median(inliers) else{return nil}
+            return Self(target:target,head:Array(stable.prefix(6)),full:stable)
+        }
         return Self(target:target,head:h,full:full.count>=5 ? median(full):nil)
     }
 }
@@ -153,14 +191,16 @@ struct GazeRegression:Codable {
         for i in scale.indices {let d=(a[i]-b[i])/max(0.001,scale[i]);sum+=d*d}
         return sqrt(sum/Double(scale.count))
     }
-    static func fit(_ rows:[([Double],Point)])->Self? {
+    static func fit(_ rows:[([Double],Point)],penalties:[Double]?=nil,floors:[Double]?=nil)->Self? {
         guard rows.count>=5,let d=rows.first?.0.count,d>0,d<=12,
               rows.allSatisfy({$0.0.count==d && $0.0.allSatisfy{$0.isFinite} && $0.1.x.isFinite && $0.1.y.isFinite}) else{return nil}
+        guard penalties==nil || penalties?.count==d,
+              floors==nil || floors?.count==d else{return nil}
         let n=Double(rows.count)
         let mean=(0..<d).map { i in rows.reduce(0.0){$0+$1.0[i]}/n }
         let scales=(0..<d).map {i -> Double in
             let variance=rows.reduce(0.0){sum,row in let v=row.0[i]-mean[i];return sum+v*v}/n
-            return max(i==5 ? 0.06:0.025,sqrt(variance))
+            return max(floors?[i] ?? (i==5 ? 0.06:0.025),sqrt(variance))
         }
         let bias=Point(x:rows.reduce(0.0){$0+$1.1.x}/n,y:rows.reduce(0.0){$0+$1.1.y}/n)
         var a=Array(repeating:Array(repeating:0.0,count:d+2),count:d)
@@ -171,7 +211,7 @@ struct GazeRegression:Codable {
                 a[i][d]+=z[i]*(p.x-bias.x);a[i][d+1]+=z[i]*(p.y-bias.y)
             }
         }
-        for i in 0..<d {a[i][i]+=0.28}
+        for i in 0..<d {a[i][i]+=penalties?[i] ?? 0.28}
         for i in 0..<d {
             guard let pivot=(i..<d).max(by:{abs(a[$0][i])<abs(a[$1][i])}),abs(a[pivot][i])>1e-10 else{return nil}
             if pivot != i {a.swapAt(i,pivot)}
@@ -185,6 +225,102 @@ struct GazeRegression:Codable {
         return Self(mean:mean,scale:scales,xWeights:a.map{$0[d]},yWeights:a.map{$0[d+1]},bias:bias)
     }
 }
+/// Candidate mappings are deliberately small. Eye displacement is the
+/// primary signal; head pose/location are regularized nuisance features.
+enum GazeFeatureMode:String,Codable,CaseIterable {
+    case eyes,eyesPose,eyesHead,eyesCurve
+    func features(_ v:[Double])->[Double]? {
+        guard v.count==8,v.allSatisfy({$0.isFinite}) else{return nil}
+        let x=v[6],y=v[7]
+        switch self {
+        case .eyes:return [x,y]
+        case .eyesPose:return [x,y,v[0],v[1]]
+        case .eyesHead:return [x,y,v[0],v[1],v[2],v[3],v[4],v[5]]
+        case .eyesCurve:return [x,y,x*x,y*y,x*y,v[0],v[1]]
+        }
+    }
+    var penalties:[Double] {
+        switch self {
+        case .eyes:return [0.16,0.16]
+        case .eyesPose:return [0.16,0.16,1.8,1.8]
+        case .eyesHead:return [0.16,0.16,2.0,2.0,6.0,7.0,7.0,7.0]
+        case .eyesCurve:return [0.16,0.16,3.5,3.5,3.5,2.0,2.0]
+        }
+    }
+    var floors:[Double] {
+        switch self {
+        case .eyes:return [0.008,0.008]
+        case .eyesPose:return [0.008,0.008,0.04,0.04]
+        case .eyesHead:return [0.008,0.008,0.04,0.04,0.06,0.035,0.035,0.08]
+        case .eyesCurve:return [0.008,0.008,0.004,0.004,0.004,0.04,0.04]
+        }
+    }
+    var title:String {
+        switch self {
+        case .eyes:return "EYES"
+        case .eyesPose:return "EYES + POSE"
+        case .eyesHead:return "EYES + HEAD"
+        case .eyesCurve:return "CURVED EYES + POSE"
+        }
+    }
+}
+
+struct GazeValidationTarget:Codable {
+    let target:Point
+    let predicted:Point?
+    let displayDiagonal:Double
+    let displayID:UInt32
+}
+
+/// These points are never included in the training fit or model selection.
+/// Error is expressed in logical desktop points, not falsely as millimeters.
+struct GazeValidation:Codable {
+    let tested:Int
+    let observed:Int
+    let meanPoints:Double
+    let p90Points:Double
+    let meanFraction:Double
+    let p90Fraction:Double
+    let worstDisplayCoverage:Double
+    let worstDisplayMeanFraction:Double
+    let targets:[GazeValidationTarget]
+    var coverage:Double {tested>0 ? Double(observed)/Double(tested):0}
+    var passed:Bool {tested>=5 && coverage>=0.80 && worstDisplayCoverage>=0.80 && worstDisplayMeanFraction<=0.055 && p90Fraction<=0.10}
+    func valid(displayIDs:Set<UInt32>)->Bool {
+        let stats=[meanPoints,p90Points,meanFraction,p90Fraction,worstDisplayMeanFraction,worstDisplayCoverage]
+        guard (1...40).contains(tested),tested==targets.count,(0...tested).contains(observed),
+              stats.allSatisfy({$0.isFinite && $0>=0}),worstDisplayCoverage<=1,
+              targets.filter({$0.predicted != nil}).count==observed else{return false}
+        for v in targets {
+            guard displayIDs.contains(v.displayID),v.displayDiagonal.isFinite,v.displayDiagonal>0,
+                  (0...1).contains(v.target.x),(0...1).contains(v.target.y) else{return false}
+            if let q=v.predicted,(!q.x.isFinite || !q.y.isFinite || abs(q.x)>50 || abs(q.y)>50){return false}
+        }
+        return true
+    }
+    static func measure(_ targets:[GazeValidationTarget],desktop:GazeDesktop)->Self {
+        var errors:[Double]=[],fractions:[Double]=[]
+        var perDisplay:[UInt32:[Double]]=[:],counts:[UInt32:Int]=[:]
+        for item in targets {
+            counts[item.displayID,default:0]+=1
+            guard let p=item.predicted,item.displayDiagonal>0,p.x.isFinite,p.y.isFinite else{continue}
+            let dx=(p.x-item.target.x)*desktop.width,dy=(p.y-item.target.y)*desktop.height
+            let e=hypot(dx,dy)
+            errors.append(e);fractions.append(e/item.displayDiagonal)
+            perDisplay[item.displayID,default:[]].append(e/item.displayDiagonal)
+        }
+        func mean(_ values:[Double])->Double {values.isEmpty ? 0:values.reduce(0,+)/Double(values.count)}
+        func p90(_ values:[Double])->Double {
+            let sorted=values.sorted()
+            guard !sorted.isEmpty else{return 0}
+            return sorted[min(sorted.count-1,max(0,Int(ceil(Double(sorted.count)*0.9))-1))]
+        }
+        let coverage=counts.map{Double(perDisplay[$0.key]?.count ?? 0)/Double($0.value)}.min() ?? 0
+        let worst=perDisplay.values.map{mean($0)}.max() ?? 1
+        return Self(tested:targets.count,observed:errors.count,meanPoints:mean(errors),p90Points:p90(errors),meanFraction:mean(fractions),p90Fraction:p90(fractions),worstDisplayCoverage:coverage,worstDisplayMeanFraction:worst,targets:targets)
+    }
+}
+
 struct GazeCalibration:Codable {
     let displays:[GazeDisplay]
     let points:[GazeCalibrationPoint]
@@ -192,25 +328,59 @@ struct GazeCalibration:Codable {
     let fullModel:GazeRegression?
     let crossCheckPoints:Double
     var keyboard:[Double]?
+    var featureMode:GazeFeatureMode?
+    var imageCalibrated:Bool?
+    var validation:GazeValidation?
     var desktop:GazeDesktop {GazeDesktop(displays)}
-    static func fit(displays:[GazeDisplay],points:[GazeCalibrationPoint])->Self? {
+    static func fit(displays:[GazeDisplay],points:[GazeCalibrationPoint],imageCalibrated:Bool=false)->Self? {
         guard !displays.isEmpty,points.count>=9 else{return nil}
         let heads=points.map{($0.head,$0.target)}
         let full=points.compactMap { point -> ([Double],Point)? in point.full.map{($0,point.target)} }
         guard let h=GazeRegression.fit(heads) else{return nil}
-        let f=full.count>=8 ? GazeRegression.fit(full):nil
-        let rows=f != nil ? full:heads
         let desk=GazeDesktop(displays)
-        var errors:[Double]=[]
-        // Leave one whole target out, not individual frames of the same target.
-        for i in rows.indices {
-            let train=rows.enumerated().filter{$0.offset != i}.map{$0.element}
-            if let m=GazeRegression.fit(train),let p=m.predict(rows[i].0) {
-                errors.append(hypot((p.x-rows[i].1.x)*desk.width,(p.y-rows[i].1.y)*desk.height))
+        func error(_ rows:[([Double],Point)],penalties:[Double]?=nil,floors:[Double]?=nil)->Double {
+            var errors:[Double]=[]
+            // Leave a whole target out, not individual frames. Independent
+            // verification later uses entirely different physical positions.
+            for i in rows.indices {
+                let train=rows.enumerated().filter{$0.offset != i}.map{$0.element}
+                if let m=GazeRegression.fit(train,penalties:penalties,floors:floors),
+                   let p=m.predict(rows[i].0) {
+                    errors.append(hypot((p.x-rows[i].1.x)*desk.width,(p.y-rows[i].1.y)*desk.height))
+                }
+            }
+            return errors.count==rows.count && !errors.isEmpty ? errors.reduce(0,+)/Double(errors.count):max(desk.width,desk.height)
+        }
+        var chosen:GazeFeatureMode?,f:GazeRegression?,bestScore=Double.infinity,chosenError=0.0
+        if full.count>=8 {
+            for mode in GazeFeatureMode.allCases {
+                if mode == .eyesCurve && full.count<15{continue}
+                let rows=full.compactMap { row -> ([Double],Point)? in
+                    guard let v=mode.features(row.0) else{return nil}
+                    return (v,row.1)
+                }
+                guard rows.count==full.count,
+                      let model=GazeRegression.fit(rows,penalties:mode.penalties,floors:mode.floors) else{continue}
+                let e=error(rows,penalties:mode.penalties,floors:mode.floors)
+                let complexity=Double(mode.penalties.count-2)*max(desk.width,desk.height)*0.0015
+                if e+complexity<bestScore {
+                    bestScore=e+complexity;chosenError=e;chosen=mode;f=model
+                }
             }
         }
-        let error=errors.isEmpty ? max(desk.width,desk.height):errors.reduce(0,+)/Double(errors.count)
-        return Self(displays:displays,points:points,headModel:h,fullModel:f,crossCheckPoints:error,keyboard:nil)
+        if imageCalibrated && f==nil{return nil}
+        return Self(displays:displays,points:points,headModel:h,fullModel:f,
+                    crossCheckPoints:f != nil ? chosenError:error(heads),keyboard:nil,
+                    featureMode:chosen,imageCalibrated:imageCalibrated,validation:nil)
+    }
+    func predictFull(_ v:[Double])->Point? {
+        let estimate:Point?
+        if let mode=featureMode {
+            guard let features=mode.features(v) else{return nil}
+            estimate=fullModel?.predict(features)
+        }else{estimate=fullModel?.predict(v)} // saved legacy studies/models
+        guard let p=estimate,abs(p.x)<=50,abs(p.y)<=50 else{return nil}
+        return p
     }
     func classify(_ p:Point)->(GazeState,GazeDisplay?,Point?) {
         let g=desktop.global(p)
@@ -224,11 +394,26 @@ struct GazeCalibration:Codable {
         if p.x>1{return (.right,nil,nil)}
         return (.gap,nil,nil)
     }
+    func seatingCompatible(_ head:[Double])->Bool {
+        guard imageCalibrated==true else{return true}
+        guard head.count==6,!points.isEmpty,points.allSatisfy({$0.head.count==6}) else{return false}
+        // Translation and face-size bounds protect against extrapolating a
+        // calibration across a moved chair/camera. Rotation remains available
+        // for off-screen gaze and explicit keyboard-reference classification.
+        for i in 3...5 {
+            let values=points.map{$0.head[i]}
+            guard let lo=values.min(),let hi=values.max() else{return false}
+            let margin=i==5 ? 0.23:0.055
+            if head[i]<lo-margin || head[i]>hi+margin{return false}
+        }
+        return true
+    }
     func estimate(_ o:GazeObservation?,time:Double)->GazeSample {
         guard let o=o,let head=o.head else{return GazeSample(t:time,state:.lost,quality:.none,observation:o)}
-        let full=o.full.flatMap{fullModel?.predict($0)}
+        if o.blink{return GazeSample(t:time,state:.blink,quality:.none,observation:o)}
+        let full=(imageCalibrated==true && o.imageRefined != true) ? nil:o.full.flatMap{predictFull($0)}
         let quality:GazeQuality=full != nil ? .pupils:.headOnly
-        guard let p=full ?? headModel.predict(head) else{return GazeSample(t:time,state:.uncalibrated,quality:.none,observation:o)}
+        guard let p=full ?? headModel.predict(head),abs(p.x)<=50,abs(p.y)<=50 else{return GazeSample(t:time,state:.uncalibrated,quality:.none,observation:o)}
         // Only call it keyboard when the user has explicitly supplied a
         // keyboard reference distinctly closer than any screen target.
         if let keyboard=keyboard {
@@ -238,7 +423,7 @@ struct GazeCalibration:Codable {
                 return GazeSample(t:time,state:.keyboard,quality:quality,desktop:p,observation:o)
             }
         }
-        if o.blink{return GazeSample(t:time,state:.blink,quality:.none,observation:o)}
+        guard seatingCompatible(head) else{return GazeSample(t:time,state:.uncalibrated,quality:.none,observation:o)}
         let (state,d,local)=classify(p)
         return GazeSample(t:time,state:state,quality:quality,desktop:p,displayID:d?.id,local:local,observation:o)
     }
@@ -251,7 +436,54 @@ struct GazeSample:Codable {
     var displayID:UInt32?
     var local:Point?
     var observation:GazeObservation?
+    var rawDesktop:Point?
 }
+/// Smooth only successive fresh measurements from the same screen/state.
+/// Never bridge a blink, dropout, source/display change or head-only fallback.
+struct GazeMotionFilter {
+    private var point:Point?
+    private var stamp:Double?
+    private var lastState:GazeState?
+    private var displayID:UInt32?
+    private var history:[Point]=[]
+    mutating func reset(){point=nil;stamp=nil;lastState=nil;displayID=nil;history=[]}
+    mutating func apply(_ sample:GazeSample,measurementTime:Double,calibration:GazeCalibration)->GazeSample {
+        var output=sample
+        output.rawDesktop=sample.desktop
+        guard sample.quality == .pupils,sample.state == .screen,let raw=sample.desktop else{reset();return output}
+        let dt=stamp.map{measurementTime-$0} ?? 1
+        if lastState != sample.state || displayID != sample.displayID || dt>0.22 || dt<0 {
+            reset()
+        }
+        if stamp != measurementTime {
+            history.append(raw)
+            if history.count>3{history.removeFirst()}
+            var target=raw
+            if history.count==3 {
+                target=Point(x:history.map{$0.x}.sorted()[1],y:history.map{$0.y}.sorted()[1])
+            }
+            if let old=point,let previous=stamp {
+                let desk=calibration.desktop
+                let distance=hypot((target.x-old.x)*desk.width,(target.y-old.y)*desk.height)
+                // More damping for fixation jitter, fast release for saccades.
+                let fraction=distance/max(1,hypot(desk.width,desk.height))
+                let speed=max(0,min(1,(fraction-0.006)/0.045))
+                let tau=0.105-0.087*speed
+                let alpha=1-exp(-max(0.001,min(0.15,measurementTime-previous))/tau)
+                point=Point(x:old.x+(target.x-old.x)*alpha,y:old.y+(target.y-old.y)*alpha)
+            }else{point=target}
+            stamp=measurementTime;lastState=sample.state;displayID=sample.displayID
+        }
+        if let p=point {
+            let (state,display,local)=calibration.classify(p)
+            if state==sample.state,display?.id==sample.displayID {
+                output.desktop=p;output.local=local
+            }else{reset()}
+        }
+        return output
+    }
+}
+
 struct EyeStudy:Codable {
     let schema:Int
     let created:Date
@@ -274,10 +506,12 @@ struct EyeStudy:Codable {
               displays.allSatisfy({$0.width.isFinite && $0.height.isFinite && $0.x.isFinite && $0.y.isFinite && $0.width>0 && $0.height>0 && $0.width<20000 && $0.height<20000 && abs($0.x)<100000 && abs($0.y)<100000}),
               samples.count<=72000,duration.isFinite,duration>=0,duration<=3601 else{return false}
         let ids=Set(displays.map{$0.id});var last = -1.0
+        if let v=calibration?.validation,!v.valid(displayIDs:ids){return false}
         for s in samples {
             guard s.t.isFinite,s.t>=0,s.t>=last,s.t<=duration+0.1 else{return false}
             if let d=s.displayID,!ids.contains(d){return false}
             if let p=s.desktop,(!p.x.isFinite || !p.y.isFinite || abs(p.x)>1000 || abs(p.y)>1000){return false}
+            if let p=s.rawDesktop,(!p.x.isFinite || !p.y.isFinite || abs(p.x)>1000 || abs(p.y)>1000){return false}
             if let q=s.local,(!q.x.isFinite || !q.y.isFinite || !(0...1).contains(q.x) || !(0...1).contains(q.y)){return false}
             if s.state == .screen && (s.local==nil || s.displayID==nil){return false}
             last=s.t
@@ -286,13 +520,28 @@ struct EyeStudy:Codable {
     }
     func csv()->String {
         func n(_ x:Double?)->String{x.map{String(format:"%.6f",locale:Locale(identifier:"en_US_POSIX"),$0)} ?? ""}
-        var lines=["time_s,state,quality,display_id,desktop_x,desktop_y,display_u,display_v,head_yaw_rad,head_pitch_rad,head_roll_rad,head_x,head_y,face_scale,pupil_x,pupil_y,left_pupil_x,left_pupil_y,right_pupil_x,right_pupil_y,left_eye,right_eye"]
+        var lines=["time_s,state,quality,display_id,desktop_x,desktop_y,display_u,display_v,head_yaw_rad,head_pitch_rad,head_roll_rad,head_x,head_y,face_scale,pupil_x,pupil_y,left_pupil_x,left_pupil_y,right_pupil_x,right_pupil_y,left_eye,right_eye,raw_desktop_x,raw_desktop_y,eye_image_confidence,left_eye_pixels,right_eye_pixels,image_refined"]
         for s in samples {
             let o=s.observation
-            let coordinates=[n(s.desktop?.x),n(s.desktop?.y),n(s.local?.x),n(s.local?.y)]
-            let head=[n(o?.yaw),n(o?.pitch),n(o?.roll),n(o?.headX),n(o?.headY),n(o?.faceScale)]
-            let eye=[n(o?.pupilX),n(o?.pupilY),n(o?.leftPupilX),n(o?.leftPupilY),n(o?.rightPupilX),n(o?.rightPupilY),n(o?.leftEye),n(o?.rightEye)]
-            lines.append(([n(s.t),s.state.rawValue,s.quality.rawValue,s.displayID.map{String($0)} ?? ""]+coordinates+head+eye).joined(separator:","))
+            let coordinates:[String]=[n(s.desktop?.x),n(s.desktop?.y),n(s.local?.x),n(s.local?.y)]
+            let head:[String]=[n(o?.yaw),n(o?.pitch),n(o?.roll),n(o?.headX),n(o?.headY),n(o?.faceScale)]
+            let eye:[String]=[n(o?.pupilX),n(o?.pupilY),n(o?.leftPupilX),n(o?.leftPupilY),
+                              n(o?.rightPupilX),n(o?.rightPupilY),n(o?.leftEye),n(o?.rightEye)]
+            let refined:String
+            if let value=o?.imageRefined {refined=value ? "1":"0"}else{refined=""}
+            let detail:[String]=[n(s.rawDesktop?.x),n(s.rawDesktop?.y),n(o?.eyeConfidence),
+                                 n(o?.leftEyePixels),n(o?.rightEyePixels),refined]
+            let displayID:String=s.displayID.map{String($0)} ?? ""
+            // Explicitly build the string array in stages. A chain of array
+            // + overloads and optional expressions exceeded Swift's type-check
+            // budget in the optimized universal build of v0.2.10.
+            var fields:[String]=[n(s.t),s.state.rawValue,s.quality.rawValue,displayID]
+            fields.append(contentsOf:coordinates)
+            fields.append(contentsOf:head)
+            fields.append(contentsOf:eye)
+            fields.append(contentsOf:detail)
+            let row:String=fields.joined(separator:",")
+            lines.append(row)
         }
         return lines.joined(separator:"\n")+"\n"
     }

@@ -178,7 +178,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         source.onPose={ [weak self] pose,time in
             guard let self=self else{return}
             if self.eyeStudy.active {
-                if CACurrentMediaTime()-time<0.30 {self.eyeStudy.receive(pose,aspect:self.stage.aspect,time:time)}
+                if CACurrentMediaTime()-time<0.30 {self.eyeStudy.receive(pose,aspect:pose.sourceAspect ?? self.stage.aspect,time:time)}
                 return
             }
             guard !self.demo,CACurrentMediaTime()-time<(self.playMode.usesFaceGame ? 0.30:0.8) else{return}
@@ -265,7 +265,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     func buildUI() {
         let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
         let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.9"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.12"
         let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Eye Tracking…",#selector(showEyeStudy)),button("Session…",#selector(showStudio))],spacing:14)
         let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
         sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
@@ -362,6 +362,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         source.poseEnabled=skeletonButton.state == .on && !eyeStudy.active
         source.faceEnabled=eyeStudy.active ? eyeStudy.needsFace:(playMode.usesFaceGame || (playMode.usesReach && adaptiveButton.state == .on && !demo))
         source.fastFace=eyeStudy.active ? eyeStudy.needsFace:playMode.usesFaceGame
+        source.preciseGaze=eyeStudy.active && eyeStudy.needsFace
         source.handEnabled = !eyeStudy.active && playMode != .mouthLoop && playMode != .headBounce
         skeletonButton.isEnabled=available
         sourcePopup.isEnabled = !studio.locked && !eyeStudy.busy
