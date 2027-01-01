@@ -1,6 +1,6 @@
 # AirPunch
 
-Native macOS motion instrument by Sylwester Digital. **v0.2.7 — 3D Gaze & Bubble Playground**.
+Native macOS motion instrument by Sylwester Digital. **v0.2.9 — Eye Tracking Pro build fix**.
 
 AirPunch turns a webcam or local video into a playable surface. A finger is a virtual stick; crossing a circular pad triggers an original synthesized one-shot. It uses Metal for native video presentation, Apple Vision for on-device hand landmarks, AppKit for native UI, AVFoundation for source and session video, and AVAudioEngine for polyphonic sound.
 
@@ -36,6 +36,19 @@ Enable **Skeleton + face** to overlay visible 2D body joints, full hand joint ch
 
 Non-Pads modes are live-only for now: Studio still records/replays pad events and raw video. The oscillator/physics controls use AVAudioEngine; all audio is original procedural sound. The video remains Metal-rendered with native AppKit overlays. The new physical and gesture modes are 2D, not actual contact/depth sensors.
 
+## Eye Tracking Pro (v0.2.8)
+
+Choose a live camera in AirPunch and open **Eye Tracking…**. This separate, native study workspace uses webcam-derived head orientation, position, apparent face size and pupil offsets. It is an experimental, calibrated **virtual** pointer for usability studies, not measured retinal/medical eye tracking or a system mouse controller.
+
+1. Choose the primary display, another display, or All displays. Arrange the target UI and click **Capture UI**. On macOS 14+, ScreenCaptureKit takes static screenshots without AirPunch's own windows or the mouse cursor, with explicit Screen Recording permission. On macOS 13, use **Import screenshot…** with an aligned full-display screenshot for each selected monitor. The study does not record continuous desktop video. Keep the UI layout and monitor arrangement fixed for a take.
+2. Click **Calibrate 9 points**. Look naturally at the center, four corners and four edge midpoints of each selected screen. Regularized calibration fits separate pupil-assisted and head-only models to global desktop coordinates. A held-out-target cross-check (in logical display points) flags weak calibration. Recalibrate if camera, seating, lighting or display configuration changes.
+3. Optionally click **Keyboard reference**, then look at the keyboard naturally for four seconds. The reference is an approximate head-posture classifier; it does not locate the real keyboard or monitor head movements when the face is out of view.
+4. Check Live preview and inspect the estimated cursor. Click **Record study**, consent to capturing the study, and interact with the target interface. AirPunch windows hide and a visible **Stop Eye Study** menu-bar button is displayed. Record timestamps, estimated screen coordinates, pupil offsets, head position/orientation/scale, quality, and screen/off-screen/keyboard/blink/lost states at a best-effort 20 Hz (up to 30 minutes). The actual macOS cursor is unchanged; no webcam video, audio, keypresses or mouse events are recorded.
+5. Stop; scrub or play the study over the screenshots. View projected gaze X/Y, pupil X/Y, head yaw/pitch and state strips. The heatmap weights dwell on-screen, excluding head-only estimates unless explicitly included. Export a PNG of the heatmap workspace.
+6. **Save study…** creates a local .airpunchgaze package with original static PNG screenshots, study.json and samples.csv. Open or double-click the package to replay without a camera. Packages are never overwritten. Screenshots and observations can be sensitive; only collect the UI/participants you have permission to study.
+
+Standard webcams provide approximate landmarks, not true 3D gaze; blink, glasses, lighting, lens placement and head/eye motion affect accuracy. Keyboard, off-screen positions and head-only predictions are inferred rather than verified. No face tracking is run for a saved study unless explicitly starting a new live setup.
+
 ## Session Studio
 
 Open **Session…** in the main window. In Studio:
@@ -58,6 +71,8 @@ Raw video and synthesized event playback share a monotonic session timeline, but
 - v0.2.5: adaptive fingertip hit zones, extended string, Soap Bubble and Air Frame.
 - v0.2.6: per-edge stereo, adaptive depth, mouth catch and blink laser bubble modes.
 - v0.2.7: virtual 3D gaze laser, single-bubble mouth release/catch, and rotating face-oval bubble physics.
+- v0.2.8: Eye Tracking Pro, per-display calibration, virtual cursor, offscreen states, dwell heatmap and saved gaze-study packages.
+- v0.2.9: fixes AppKit RGBA bitmap initialization in Eye Tracking Pro heatmap rendering and the native screenshot test.
 - v0.3.0: imported backing audio, tempo calibration, loop and count-in, deeper timeline editing and sample-accurate scheduling.
 - v0.4.0: gesture mapping, continuous automation recording, expanded procedural synthesis and modulation parameters.
 - Model Lab: capture and annotate examples, import trained Core ML object detectors, track percussion-stick endpoints, add custom gestures such as tongue-out; optional depth-aware input.

@@ -153,12 +153,14 @@ final class VideoSource {
     private var failureObserver: NSObjectProtocol?
     /// Capture or local source playback is active; update checks are deferred.
     private var sourceRequested=false
+    private var cameraRequested=false
+    var isLiveCamera:Bool {cameraRequested && session?.isRunning == true}
     var isActive: Bool { sourceRequested || session != nil || player != nil }
     static func devices() -> [AVCaptureDevice] {
         AVCaptureDevice.devices(for:.video)
     }
     func stop() {
-        generation=UUID(); sourceRequested=false;timer?.invalidate(); timer=nil
+        generation=UUID(); sourceRequested=false;cameraRequested=false;timer?.invalidate(); timer=nil
         if let o=endObserver { NotificationCenter.default.removeObserver(o) }; endObserver=nil
         if let o=failureObserver { NotificationCenter.default.removeObserver(o) }; failureObserver=nil
         player?.pause(); player=nil; output=nil
@@ -181,7 +183,7 @@ final class VideoSource {
         })
     }
     func camera(_ device: AVCaptureDevice) {
-        stop();sourceRequested=true;let token=generation
+        stop();sourceRequested=true;cameraRequested=true;let token=generation
         onStatus?("Requesting camera access…")
         AVCaptureDevice.requestAccess(for:.video) { [weak self] allowed in
             DispatchQueue.main.async {

@@ -52,11 +52,12 @@ func runSelfTest() throws {
     let rect=videoRect(in:CGRect(x:0,y:0,width:100,height:100),aspect:2)
     try check(rect==CGRect(x:0,y:25,width:100,height:50),"Letterboxing")
     try motionChecks(format:fmt)
+    try eyeStudyChecks()
     guard let icon=Bundle.main.url(forResource:"AirPunch",withExtension:"icns"),NSImage(contentsOf:icon) != nil else {
         throw CheckFailure(message:"Native Dock icon is missing or unreadable")
     }
     try sessionChecks()
-    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, virtual 3D gaze, mouth bubble cycle, head oval collisions, and Dock icon checks passed")
+    print("Collision, swept strike, re-arm, dropout, mapping, procedural voices, Metal pipeline, geometry, session round-trip, quantization, cursor, video encoding, Air String gestures, oscillator buffers, adaptive reach, stereo coordinates, facial gestures, virtual 3D gaze, mouth bubble cycle, head oval collisions, gaze study calibration, heatmap and package checks, and Dock icon checks passed")
 }
 
 
@@ -384,4 +385,69 @@ private func facePlaygroundChecks() throws {
     try check(moved.contains{$0.head} && ball.velocity.x>0.5,"Moving tilted head transfers directional impulse")
     _=ball.step(dt:0.033,aspect:1,time:5.5)
     try check(ball.headOval==nil,"Stale head collider cannot produce phantom bounces")
+}
+
+private func eyeStudyChecks() throws {
+    // Two dissimilar displays, including a negative Quartz desktop origin.
+    let displays=[GazeDisplay(id:1,name:"Left",x:-1000,y:0,width:1000,height:800),
+                  GazeDisplay(id:2,name:"Primary",x:0,y:0,width:1200,height:900)]
+    let desk=GazeDesktop(displays)
+    func observation(_ target:Point)->GazeObservation {
+        var o=GazeObservation()
+        o.yaw=(target.x-0.5)*0.8;o.pitch=(target.y-0.5)*0.7;o.roll=0
+        o.headX=0.5;o.headY=0.5;o.faceScale=0.3
+        o.pupilX=(target.x-0.5)*0.4;o.pupilY=(target.y-0.5)*0.4;o.leftEye=0.25;o.rightEye=0.25
+        return o
+    }
+    var points:[GazeCalibrationPoint]=[]
+    for display in displays {
+        for y in [0.08,0.5,0.92] {for x in [0.08,0.5,0.92] {
+            let target=desk.normalized(display.global(Point(x:x,y:y)))
+            let frames=Array(repeating:observation(target),count:10)
+            guard let p=GazeCalibrationPoint.make(target:target,observations:frames) else{throw CheckFailure(message:"Target aggregation")}
+            points.append(p)
+        }}
+    }
+    guard var model=GazeCalibration.fit(displays:displays,points:points) else{throw CheckFailure(message:"Multi-display calibration")}
+    try check(model.fullModel != nil && model.crossCheckPoints<150,"Held-out synthetic calibration fit")
+    let target=desk.normalized(displays[0].global(Point(x:0.5,y:0.5)))
+    let good=model.estimate(observation(target),time:0)
+    try check(good.state == .screen && good.displayID==1 && good.quality == .pupils && abs((good.local?.x ?? 0)-0.5)<0.10,"Negative origins and local screen mapping")
+    let target2=desk.normalized(displays[1].global(Point(x:0.5,y:0.5)))
+    let second=model.estimate(observation(target2),time:0.05)
+    try check(second.displayID==2 && second.state == .screen,"Independent second-display mapping")
+    var headOnly=observation(target);headOnly.pupilX=nil;headOnly.pupilY=nil
+    let fallback=model.estimate(headOnly,time:0.10)
+    try check(fallback.quality == .headOnly,"Missing pupils have separate head-only quality")
+    var blink=headOnly;blink.blink=true
+    try check(model.estimate(blink,time:0.15).state == .blink && model.estimate(nil,time:0.20).state == .lost,"Blink and tracking dropout are not screen hits")
+    try check(model.classify(Point(x:1.2,y:0.5)).0 == .right && model.classify(Point(x:0.5,y:1.2)).0 == .below,"Offscreen predictions are not clamped onto monitors")
+    try check(model.classify(desk.normalized(Point(x:-400,y:850))).0 == .gap,"Desktop gap outside shorter display")
+    var keyboard=observation(target2);keyboard.pitch=1.1;keyboard.headY=0.7
+    model.keyboard=keyboard.head
+    let typed=model.estimate(keyboard,time:0.25)
+    try check(typed.state == .keyboard && typed.displayID==nil,"Explicit keyboard posture classification")
+    var study=EyeStudy(displays:displays,calibration:model)
+    study.samples=[good,second,fallback,model.estimate(blink,time:0.15),model.estimate(nil,time:0.20),typed]
+    study.duration=0.3
+    try check(study.valid(),"Valid monotonic gaze study")
+    try check(study.sample(at:0.16)?.state == .blink && study.sample(at:0.29)?.state == .keyboard,"Replay cursor seeks time and offscreen event")
+    let heat=GazeHeatGrid.build(study,includeHead:false)
+    let withHead=GazeHeatGrid.build(study,includeHead:true)
+    let sum=heat[1]?.bins.reduce(0,+) ?? 0
+    try check(sum>0 && (withHead[1]?.bins.reduce(0,+) ?? 0)>sum,"Dwell heat excludes head-only unless explicitly enabled")
+    try check(study.csv().contains("desktop_x") && study.csv().contains("keyboard"),"CSV includes time, head, eye and offscreen state")
+    let data=try JSONEncoder().encode(study)
+    let decoded=try JSONDecoder().decode(EyeStudy.self,from:data)
+    try check(decoded.valid() && decoded.samples.count==study.samples.count,"Study JSON roundtrip")
+    guard let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:16,pixelsHigh:16,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bitmapFormat:.alphaNonpremultiplied,bytesPerRow:64,bitsPerPixel:32),
+          let png=bitmap.representation(using:.png,properties:[:]) else {throw CheckFailure(message:"Gaze test screenshot")}
+    let tmp=FileManager.default.temporaryDirectory.appendingPathComponent("AirPunchGaze-"+UUID().uuidString+".airpunchgaze")
+    defer{try? FileManager.default.removeItem(at:tmp)}
+    try GazeStudyPackage.save(study,images:[1:png,2:png],to:tmp)
+    let (loaded,images)=try GazeStudyPackage.load(tmp)
+    try check(loaded.samples.count==6 && images.count==2 && images[1]==png,"Study package saves/reopens screenshot and gaze data")
+    var overwrite=false
+    do {try GazeStudyPackage.save(study,images:[1:png,2:png],to:tmp);overwrite=true}catch{}
+    try check(!overwrite,"Study package never overwrites an existing recording")
 }

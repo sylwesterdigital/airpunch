@@ -57,6 +57,8 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     let skeletonButton=NSButton(checkboxWithTitle:"Skeleton + face",target:nil,action:nil)
     var calibrateButton:NSButton!
     let studio=SessionStudio()
+    let eyeStudy=EyeTrackingStudio()
+    var eyeMainWasVisible=false
     let sessionBadge=label("STUDIO",color:muted,weight:.semibold,mono:true)
     var captureControls:[NSControl]=[]
     var pendingSession:URL?
@@ -99,7 +101,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     fileprivate var updateBusy: Bool {
         // Do not interrupt a camera performance, capture, playback, session
         // save/load/finalization, pending Finder open, or unsaved session.
-        studio.busy || studio.isPlaying || studio.dirty || source.isActive || demo || edit || pendingSession != nil
+        studio.busy || studio.isPlaying || studio.dirty || eyeStudy.active || eyeStudy.busy || eyeStudy.dirty || source.isActive || demo || edit || pendingSession != nil
     }
     @objc private func resumePendingUpdate(_ timer: Timer) {
         guard !updateBusy else{return}
@@ -132,6 +134,10 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
         let studioItem=NSMenuItem(title:"Session Studio",action:#selector(showStudio),keyEquivalent:"")
         studioItem.target=self;appMenu.addItem(studioItem)
+        let eyeItem=NSMenuItem(title:"Eye Tracking Pro…",action:#selector(showEyeStudy),keyEquivalent:"")
+        eyeItem.target=self;appMenu.addItem(eyeItem)
+        let stopEye=NSMenuItem(title:"Stop Eye Tracking Recording",action:#selector(stopEyeStudy),keyEquivalent:"")
+        stopEye.target=self;appMenu.addItem(stopEye)
         appMenu.addItem(.separator())
         let quit=NSMenuItem(title:"Quit AirPunch",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         quit.target=NSApp;appMenu.addItem(quit);NSApp.mainMenu=menu
@@ -151,6 +157,17 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         window.title="AirPunch — Motion Instrument";window.minSize=NSSize(width:1060,height:810)
         window.backgroundColor=background;window.center()
         buildUI()
+        eyeStudy.cameraAvailable={ [weak self] in self?.source.isLiveCamera ?? false }
+        eyeStudy.onActivity={ [weak self] in
+            guard let self=self else{return}
+            self.hitEngine.reset();self.resetString()
+            self.synth.stopAll();self.refreshModeControls()
+        }
+        eyeStudy.onRecordingVisibility={ [weak self] recording in
+            guard let self=self else{return}
+            if recording {self.eyeMainWasVisible=self.window.isVisible;self.window.orderOut(nil)}
+            else if self.eyeMainWasVisible {self.window.orderFront(nil)}
+        }
         source.onFrame={ [weak self] buffer,time in
             guard let self=self else{return}; self.renderer.setImage(buffer)
             if abs(self.stage.aspect-self.renderer.aspect)>0.001 { self.hitEngine.reset();self.resetString();self.perspective.reset();self.resetFaceGames();self.stage.aspect=self.renderer.aspect;self.resetBubbleForMode() }
@@ -159,7 +176,12 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         }
         source.onHands={ [weak self] sticks,bones,scale,time in self?.receive(sticks,bones:bones,palmScale:scale,time:time) }
         source.onPose={ [weak self] pose,time in
-            guard let self=self,!self.demo,CACurrentMediaTime()-time<(self.playMode.usesFaceGame ? 0.30:0.8) else{return}
+            guard let self=self else{return}
+            if self.eyeStudy.active {
+                if CACurrentMediaTime()-time<0.30 {self.eyeStudy.receive(pose,aspect:self.stage.aspect,time:time)}
+                return
+            }
+            guard !self.demo,CACurrentMediaTime()-time<(self.playMode.usesFaceGame ? 0.30:0.8) else{return}
             self.receivePose(pose,time:time)
         }
         source.onStatus={ [weak self] s in self?.setStatus(s) }
@@ -171,6 +193,9 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         stage.onMouse={ [weak self] p in self?.mouse(p) }
         studio.onCapture={ [weak self] in
             guard let self=self else {return SessionData(source:"No source",mirrored:false,aspect:16.0/9.0,pads:Pad.defaults)}
+            guard !self.eyeStudy.active else {
+                let alert=NSAlert();alert.messageText="Close Eye Tracking Pro before recording a performance.";alert.runModal();return nil
+            }
             guard self.playMode == .pads else {
                 let alert=NSAlert();alert.messageText="This performance mode is live-only"
                 alert.informativeText="Choose Pads in Play mode to record. Continuous oscillator and physics automation is not yet stored in Studio sessions."
@@ -200,7 +225,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
 #endif
         installMenu()
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
-        if let url=pendingSession {pendingSession=nil;_ = studio.openFromFinder(url)}
+        if let url=pendingSession {pendingSession=nil;_ = openDocument(url)}
 #if AIRPUNCH_SPARKLE
         updaterController?.startUpdater()
 #endif
@@ -209,23 +234,39 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         guard let path=filenames.first else{sender.reply(toOpenOrPrint:.failure);return}
         let url=URL(fileURLWithPath:path)
         if window==nil {pendingSession=url;sender.reply(toOpenOrPrint:.success)}
-        else {sender.reply(toOpenOrPrint:studio.openFromFinder(url) ? .success:.cancel)}
+        else {sender.reply(toOpenOrPrint:openDocument(url) ? .success:.cancel)}
+    }
+    func openDocument(_ url:URL)->Bool {
+        if url.pathExtension.lowercased()=="airpunchgaze" {
+            guard !studio.locked,!studio.isPlaying,!studio.busy else{return false}
+            demo=false;demoButton.state = .off;stage.demo=false;edit=false;editButton.state = .off;stage.editing=false
+            return eyeStudy.openFromFinder(url)
+        }
+        guard !eyeStudy.active else{return false}
+        return studio.openFromFinder(url)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
-    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {studio.allowQuit() ? .terminateNow:.terminateCancel}
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {(studio.allowQuit() && eyeStudy.allowQuit()) ? .terminateNow:.terminateCancel}
     func applicationWillTerminate(_ notification:Notification) {
 #if AIRPUNCH_SPARKLE
         updateWaitTimer?.invalidate()
 #endif
-        studio.shutdown();source.stop();timer?.invalidate();synth.engine.stop();save()
+        eyeStudy.shutdown();studio.shutdown();source.stop();timer?.invalidate();synth.engine.stop();save()
     }
-    @objc func showStudio(){studio.show()}
+    @objc func showStudio(){guard !eyeStudy.active else{return};studio.show()}
+    @objc func showEyeStudy(){
+        guard !studio.locked,!studio.isPlaying,!studio.busy else{let a=NSAlert();a.messageText="Stop the performance session first.";a.runModal();return}
+        demo=false;demoButton.state = .off;stage.demo=false;edit=false;editButton.state = .off;stage.editing=false
+        hitEngine.reset();resetString();synth.stopAll()
+        eyeStudy.show();refreshModeControls()
+    }
+    @objc func stopEyeStudy(){eyeStudy.stopRecordingAction()}
     func button(_ title:String,_ action:Selector)->NSButton { NSButton(title:title,target:self,action:action) }
     func buildUI() {
         let root=NSView();root.wantsLayer=true;root.layer?.backgroundColor=background.cgColor;window.contentView=root
         let title=label("AIRPUNCH",size:27,color:ink,weight:.heavy)
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.7"
-        let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Session…",#selector(showStudio))],spacing:14)
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.9"
+        let header=stack(.horizontal,[title,label("MOTION INSTRUMENT  /  "+version,color:muted,weight:.medium,mono:true),spacer(),trackLabel,sessionBadge,button("Eye Tracking…",#selector(showEyeStudy)),button("Session…",#selector(showStudio))],spacing:14)
         let cameraRefresh=button("Refresh",#selector(refreshDevicesAction))
         sourcePopup.target=self;sourcePopup.action=#selector(sourceChanged)
         sourcePopup.setContentHuggingPriority(.defaultLow,for:.horizontal)
@@ -310,7 +351,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         refreshModeControls()
     }
     func refreshModeControls() {
-        let available = !studio.locked
+        let available = !studio.locked && !eyeStudy.active
         tonePopup.isEnabled=available && playMode.usesString
         reachSlider.isEnabled=available && playMode.usesReach
         contactSlider.isEnabled=available && playMode.usesContact
@@ -318,9 +359,12 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         editButton.isEnabled=available && playMode.usesPads
         demoButton.isEnabled=available && !playMode.usesFaceGame
         adaptiveButton.isEnabled=available && playMode.usesReach && !demo
-        source.faceEnabled=playMode.usesFaceGame || (playMode.usesReach && adaptiveButton.state == .on && !demo)
-        source.fastFace=playMode.usesFaceGame
-        source.handEnabled=playMode != .mouthLoop && playMode != .headBounce
+        source.poseEnabled=skeletonButton.state == .on && !eyeStudy.active
+        source.faceEnabled=eyeStudy.active ? eyeStudy.needsFace:(playMode.usesFaceGame || (playMode.usesReach && adaptiveButton.state == .on && !demo))
+        source.fastFace=eyeStudy.active ? eyeStudy.needsFace:playMode.usesFaceGame
+        source.handEnabled = !eyeStudy.active && playMode != .mouthLoop && playMode != .headBounce
+        skeletonButton.isEnabled=available
+        sourcePopup.isEnabled = !studio.locked && !eyeStudy.busy
         if !source.handEnabled && !source.poseEnabled {rawSticks=[];stage.sticks=[];stage.handBones=[];lastTracking=0}
         if !playMode.usesContact {motionLabel.stringValue=""}
         updateHint()
@@ -475,7 +519,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         synth.trigger(.bell,velocity:0.80);lastBubbleSound=time
     }
     func updateMotion(_ sticks:[Stick],time:Double) {
-        guard !edit,!studio.isPlaying,!studio.locked else{return}
+        guard !eyeStudy.active,!edit,!studio.isPlaying,!studio.locked else{return}
         guard calibrationDeadline==nil else{return}
         let scale=currentScale(time:time)
         stage.contactTolerance=contactSlider.doubleValue*scale
@@ -503,20 +547,21 @@ final class AirPunch: NSObject, NSApplicationDelegate {
             bubble.updateFingers(sticks,aspect:stage.aspect,time:time)
         }
     }
-    func setStatus(_ value:String) { statusLabel.stringValue=value+audioStatus }
+    func setStatus(_ value:String) { statusLabel.stringValue=value+audioStatus;eyeStudy.cameraStateChanged() }
     func refreshDevices() {
         currentDevices=VideoSource.devices()
         sourcePopup.removeAllItems();sourcePopup.addItem(withTitle:"No source")
         for (i,device) in currentDevices.enumerated() { sourcePopup.addItem(withTitle:"\(i+1) · "+device.localizedName+"  [Camera]") }
         sourcePopup.addItem(withTitle:"Open video file…");sourcePopup.selectItem(at:0)
     }
-    @objc func refreshDevicesAction() { guard !studio.locked else{return};clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
+    @objc func refreshDevicesAction() { guard !studio.locked,!eyeStudy.busy else{return};clearSource();source.stop();refreshDevices();setStatus("NO SOURCE") }
     func clearSource() {
+        eyeStudy.sourceChanged()
         renderer.setImage(nil);stage.hasVideo=false;stage.aspect=renderer.aspect;rawSticks=[];stage.sticks=[];lastTracking=0;hitEngine.reset()
         stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;resetString();perspective.reset();resetFaceGames();resetBubbleForMode();stage.frameBurst=nil
     }
     @objc func sourceChanged() {
-        guard !studio.locked else{return}
+        guard !studio.locked,!eyeStudy.busy else{return}
         let index=sourcePopup.indexOfSelectedItem
         if index==sourcePopup.numberOfItems-1 {
             let panel=NSOpenPanel();panel.allowedContentTypes=[.movie,.video];panel.canChooseDirectories=false
@@ -544,6 +589,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         stage.pose=nil;stage.handBones=[];lastPose=0;calibrationDeadline=nil;perspective.reset();resetString();refreshModeControls()
     }
     func receive(_ sticks:[Stick],bones:[[Point]],palmScale:Double?,time:Double) {
+        guard !eyeStudy.active else{return}
         guard CACurrentMediaTime()-time<0.45 else{return}
         rawSticks=sticks;lastTracking=time
         if demo { return }
@@ -580,7 +626,7 @@ final class AirPunch: NSObject, NSApplicationDelegate {
         strike(hitEngine.update(sticks:[stick],pads:all,time:now,aspect:stage.aspect))
     }
     func strike(_ hits:[Hit]) {
-        guard !studio.isPlaying else{return}
+        guard !eyeStudy.active,!studio.isPlaying else{return}
         for h in hits {
             guard let p=pads.first(where:{$0.id==h.pad}) else{continue}
             counts[p.id,default:0]+=1;hitCount+=1;levels[p.id]=h.velocity
@@ -594,6 +640,8 @@ final class AirPunch: NSObject, NSApplicationDelegate {
     }
     func tick() {
         let now=CACurrentMediaTime()
+        eyeStudy.tick(now:now)
+        if eyeStudy.active {synth.tickString();return}
         if !demo && lastTracking>0 && now-lastTracking>0.45 {
             stage.sticks=[];rawSticks=[];lastTracking=0;hitEngine.reset();stage.handBones=[];resetString()
             studio.recordHands([],time:now)

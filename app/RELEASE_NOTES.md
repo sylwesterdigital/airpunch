@@ -1,3 +1,17 @@
+# AirPunch 0.2.9 — Eye Tracking Pro build fix
+
+- Fixes the macOS AppKit compiler errors reported for v0.2.8: both raw RGBA bitmap initializers explicitly declare non-planar (`isPlanar: false`) pixel layout, matching their interleaved four-byte pixel storage. This also addresses the cascading PNG type-inference error.
+- Adds a source regression check for raw bitmap initialization. Existing Eye Tracking Pro features, study format, watcher 1.2.0, signing and Sparkle configuration are unchanged.
+- Supersedes failed 0.2.8/build 10 with 0.2.9/build 11. Native compilation and smoke tests must run on the Mac.
+
+# AirPunch 0.2.8 — Eye Tracking Pro
+
+- Dedicated native usability study workspace with explicit selected-monitor static screenshot capture (ScreenCaptureKit on macOS 14+; manual screenshot import on macOS 13), local camera face/pupil observations, and a virtual pointer that never moves the operating-system mouse.
+- Nine-point per-display calibration covering center, corners and edges; combined global desktop coordinates, separate regularized pupil-assisted and head-only mappings, held-out target error, optional keyboard posture reference. Head/pupil/offscreen/blink/lost states are estimates, not physical retinal tracking.
+- Explicit record/stop with AirPunch windows hidden and visible menu-bar Stop Eye Study control. Best-effort 20 Hz timestamped feature and predicted position samples; no camera video, mic, keystroke, cursor events or continuous screen recording. Up to 30 minutes.
+- Dwell-weighted heatmap (head-only excluded by default), scrub/play virtual cursor, gaze/pupil/head traces and state timeline; PNG export. Local .airpunchgaze package with static screenshots, study.json and samples.csv; Finder reopening and no overwrite of existing study files.
+- Added native deterministic tests and offline project checks; native compilation and actual webcam/screenshot permissions/accuracy remain Mac acceptance checks. Existing live instruments, Session Studio, watcher 1.2.0 and Sparkle deployment unchanged.
+
 # AirPunch 0.2.7 — 3D Gaze & Bubble Playground
 
 - Separate 3D Gaze Laser mode: head yaw, pitch and roll, optional pupil offsets, per-eye camera-space forward vectors and perspective-projected tapered beams. Endpoint reticles indicate aim. Blink/wink fires using the last reliable open-eye pupil estimate; virtual 3D ray/sphere collision pops and scores. Conventional 2D Bubble Blink Laser retained. Webcam gaze and depth are approximate, not calibrated eye tracking.

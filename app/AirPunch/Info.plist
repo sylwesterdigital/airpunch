@@ -16,7 +16,7 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSCameraUsageDescription</key><string>Track hands, body and facial landmarks locally in the selected video source for motion-controlled sounds.</string>
+  <key>NSCameraUsageDescription</key><string>Track hands, body and facial landmarks locally for motion-controlled sounds and explicit gaze studies.</string>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>
   <key>UTExportedTypeDeclarations</key>
   <array>
@@ -25,12 +25,23 @@
       <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
       <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>airpunch</string></array></dict>
     </dict>
+    <dict><key>UTTypeIdentifier</key><string>com.sylwesterdigital.airpunch.gazestudy</string>
+      <key>UTTypeDescription</key><string>AirPunch Eye Tracking Study</string>
+      <key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>airpunchgaze</string></array></dict>
+    </dict>
   </array>
   <key>CFBundleDocumentTypes</key>
   <array><dict><key>CFBundleTypeName</key><string>AirPunch Performance Session</string>
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>com.sylwesterdigital.airpunch.session</string></array>
+    <key>LSTypeIsPackage</key><true/>
+  </dict>
+  <dict><key>CFBundleTypeName</key><string>AirPunch Eye Tracking Study</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.sylwesterdigital.airpunch.gazestudy</string></array>
     <key>LSTypeIsPackage</key><true/>
   </dict></array>
   <key>NSHumanReadableCopyright</key><string>© 2026 Sylwester Digital</string>
